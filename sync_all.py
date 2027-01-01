@@ -32,33 +32,57 @@ def _convert_to_brl(amount: float, currency: str, fx_rates: dict[str, float]) ->
     return amount * rate
 
 
+def _is_pluggy_configured(settings: Settings) -> bool:
+    return bool(settings.pluggy_client_id and settings.pluggy_client_secret and settings.pluggy_items)
+
+
+def _is_wise_configured(settings: Settings) -> bool:
+    return bool(settings.wise_api_token)
+
+
 def _run_dry_run(settings: Settings, target: str) -> int:
     print("=== zT Finanças — Dry Run (nenhum dado será gravado) ===")
     exit_code = 0
+    ran_any = False
 
     if target in ("pluggy", "all"):
-        try:
-            info = validate_pluggy_credentials(settings)
-            print("[Pluggy] Credenciais válidas.")
-            for item in info["items"]:
-                print(
-                    f"  - {item['institution']} ({item['label']}): "
-                    f"status={item['status']}, last_updated={item['last_updated_at']}"
-                )
-        except Exception as exc:  # noqa: BLE001
-            print(f"[Pluggy] ERRO: {exc}")
-            exit_code = 1
+        if not _is_pluggy_configured(settings):
+            print("[Pluggy] Ignorado (credenciais ou PLUGGY_ITEM_* não configurados).")
+            if target == "pluggy":
+                exit_code = 1
+        else:
+            ran_any = True
+            try:
+                info = validate_pluggy_credentials(settings)
+                print("[Pluggy] Credenciais válidas.")
+                for item in info["items"]:
+                    print(
+                        f"  - {item['institution']} ({item['label']}): "
+                        f"status={item['status']}, last_updated={item['last_updated_at']}"
+                    )
+            except Exception as exc:  # noqa: BLE001
+                print(f"[Pluggy] ERRO: {exc}")
+                exit_code = 1
 
     if target in ("wise", "all"):
-        try:
-            info = validate_wise_credentials(settings)
-            print(
-                f"[Wise] Credenciais válidas. "
-                f"profile_id={info['profile_id']} ({info['profile_type']})"
-            )
-        except Exception as exc:  # noqa: BLE001
-            print(f"[Wise] ERRO: {exc}")
-            exit_code = 1
+        if not _is_wise_configured(settings):
+            print("[Wise] Ignorado (WISE_API_TOKEN não configurado).")
+            if target == "wise":
+                exit_code = 1
+        else:
+            ran_any = True
+            try:
+                info = validate_wise_credentials(settings)
+                print(
+                    f"[Wise] Credenciais válidas. "
+                    f"profile_id={info['profile_id']} ({info['profile_type']})"
+                )
+            except Exception as exc:  # noqa: BLE001
+                print(f"[Wise] ERRO: {exc}")
+                exit_code = 1
+
+    if target == "all" and not ran_any:
+        print("Nenhuma fonte configurada. Copie .env.example para .env e preencha ao menos uma integração.")
 
     return exit_code
 
@@ -275,12 +299,31 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         init_db(conn)
         results: list[SyncResult] = []
+        skipped_msgs: list[str] = []
 
         if args.only in ("pluggy", "all"):
-            results.append(sync_pluggy(conn, settings))
+            if _is_pluggy_configured(settings):
+                results.append(sync_pluggy(conn, settings))
+            elif args.only == "pluggy":
+                print("[pluggy] ERRO: credenciais PLUGGY_CLIENT_ID / PLUGGY_CLIENT_SECRET / PLUGGY_ITEM_* não configuradas.")
+                return 1
+            else:
+                skipped_msgs.append("[pluggy] ignorado (credenciais/itens não configurados)")
 
         if args.only in ("wise", "all"):
-            results.append(sync_wise(conn, settings))
+            if _is_wise_configured(settings):
+                results.append(sync_wise(conn, settings))
+            elif args.only == "wise":
+                print("[wise] ERRO: WISE_API_TOKEN não configurado.")
+                return 1
+            else:
+                skipped_msgs.append("[wise] ignorado (WISE_API_TOKEN não configurado)")
+
+        if not results:
+            for msg in skipped_msgs:
+                print(msg)
+            print("Nenhuma fonte configurada. Copie .env.example para .env ou use seed_demo.py para modo demo.")
+            return 0
 
         cat_result = run_post_processing(conn)
 
@@ -297,6 +340,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if args.summary:
             print_summary(conn, results, cat_result)
+            for msg in skipped_msgs:
+                print(msg)
             if alert_line:
                 print(alert_line)
         else:
@@ -308,6 +353,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
                 for warn in res.warnings:
                     print(f"  warning: {warn}")
+            for msg in skipped_msgs:
+                print(msg)
             print(
                 f"[categorizer] categorized={cat_result.categorized_count} "
                 f"internal_transfer_pairs={cat_result.transfer_pairs_detected} "
@@ -316,7 +363,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if alert_line:
                 print(alert_line)
 
-        if all(r.status == "error" for r in results):
+        if results and all(r.status == "error" for r in results):
             return 1
         return 0
     finally:

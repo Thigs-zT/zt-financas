@@ -85,7 +85,7 @@ def test_br_category_rules_and_priority(db_conn) -> None:
         ("t12", "COMPRA MERCADO LIVRE", -149.90, "Hardware & Tech"),
         ("t13", "Rendimento de Conta de Pagamento", 0.42, "Rendimentos"),
         ("t14", "Aporte na carteira Cofrinho", -50.00, "Investimento"),
-        ("t15", "IFD*65660192 ISABEL HA .CIANORTE BRA", -8.89, "Delivery"),
+        ("t15", "IFD*99887766 RESTAURANTE EXEMPLO .SAO PAULO BRA", -8.89, "Delivery"),
         ("t16", "Pix enviado - Ifoodcom Agencia De Restaurantes", -117.29, "Delivery"),
     ]
 

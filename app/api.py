@@ -2412,10 +2412,17 @@ def create_app(
     # ------------------------------------------------------------------
 
     def _run_sync_blocking(only: str) -> dict[str, Any]:
+        pluggy_ready = bool(
+            resolved_settings.pluggy_client_id
+            and resolved_settings.pluggy_client_secret
+            and resolved_settings.pluggy_items
+        )
+        wise_ready = bool(resolved_settings.wise_api_token)
+
         conn = open_db()
         try:
             results = []
-            if only in ("pluggy", "all"):
+            if only in ("pluggy", "all") and (pluggy_ready or only == "pluggy"):
                 res_p = sync_pluggy(conn, resolved_settings)
                 results.append(
                     {
@@ -2429,7 +2436,7 @@ def create_app(
                         "warnings": res_p.warnings,
                     }
                 )
-            if only in ("wise", "all"):
+            if only in ("wise", "all") and (wise_ready or only == "wise"):
                 res_w = sync_wise(conn, resolved_settings)
                 results.append(
                     {
@@ -2443,6 +2450,15 @@ def create_app(
                         "warnings": res_w.warnings,
                     }
                 )
+            if not results:
+                return {
+                    "status": "skipped",
+                    "results": [],
+                    "categorized_count": 0,
+                    "transfer_pairs_detected": 0,
+                    "message": "Nenhuma fonte configurada no .env.",
+                    "synced_at": utc_now_iso(),
+                }
             cat_res = run_post_processing(conn)
             overall = (
                 "error"

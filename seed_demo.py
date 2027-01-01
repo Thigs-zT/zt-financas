@@ -121,8 +121,8 @@ def seed_demo_db(output_path: Path | str = "./data/demo.db") -> Path:
                 "balance": 618.50,
                 "credit_limit": 4000.0,
                 "available_credit_limit": 3381.50,
-                "balance_close_date": "2027-01-08",
-                "balance_due_date": "2027-01-15",
+                "balance_close_date": None,
+                "balance_due_date": "2026-12-15",
                 "last_sync_at": ts,
             },
         )
@@ -278,6 +278,12 @@ def seed_demo_db(output_path: Path | str = "./data/demo.db") -> Path:
             if idx == 5:
                 # 1/12 Cadeira Ergonômica on Card A
                 add_tx(acc_card_a, _month_date(y, m, 23), "MOVEIS OFFICE CADEIRA", -189.00, inst_num=1, total_inst=12)
+                # Extra December entries so the daily spending heatmap looks lively.
+                add_tx(acc_card_b, _month_date(y, m, 2), "PADARIA DA ESQUINA", -28.40, category="Mercado")
+                add_tx(acc_card_a, _month_date(y, m, 4), "LIVRARIA CULTURA", -89.00, category="Educação")
+                add_tx(acc_bank_b, _month_date(y, m, 14), "UBER *TRIP", -46.20)
+                add_tx(acc_card_a, _month_date(y, m, 26), "RESTAURANTE BEIRA MAR", -142.00, category="Delivery")
+                add_tx(acc_card_b, _month_date(y, m, 27), "DROGASIL FARMACIA", -63.50)
 
         # Budgets
         budgets = [

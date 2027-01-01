@@ -821,14 +821,16 @@
       `Total restante: ${moneySpan(data.totals.active_installments_remaining_brl)}`;
     const instBody = document.getElementById("activeInstallmentsBody");
     if (!data.active_installments.length) {
-      instBody.innerHTML = `<tr><td colspan="5" class="empty-state">Nenhum parcelamento em aberto no momento.</td></tr>`;
+      instBody.innerHTML = `<tr><td colspan="4" class="empty-state">Nenhum parcelamento em aberto no momento.</td></tr>`;
     } else {
       instBody.innerHTML = data.active_installments
         .map(
           (i) => `
           <tr>
-            <td><div class="tx-desc">${esc(i.description)}</div></td>
-            <td class="muted">${esc(i.card_label)}</td>
+            <td>
+              <div class="tx-desc">${esc(i.description)}</div>
+              <div class="tx-sub">${esc(i.card_label)}</div>
+            </td>
             <td class="num">${i.current_installment}/${i.total_installments}</td>
             <td class="num">${moneySpan(i.installment_amount)}</td>
             <td class="num">${moneySpan(i.remaining_total, "BRL", "text-amber")}</td>
@@ -1831,21 +1833,29 @@
           const badgeClass = b.pace_status === "exceeded" ? "pill-negative" : b.pace_status === "warning" ? "pill-amber" : "pill-positive";
           const badgeText = b.pace_status === "exceeded" ? "Estourado" : b.pace_status === "warning" ? "Alerta de ritmo" : "Dentro";
           return `
-            <div class="list-row">
+            <div class="list-row" data-budget-json="${esc(JSON.stringify(b))}">
               <div class="list-row-top">
                 <div>
                   <div class="list-row-title">${esc(b.category)}</div>
-                  <div class="list-row-sub tabular">${moneySpan(b.spent)} de ${moneySpan(b.monthly_limit, b.currency_code)} · proj. ${moneySpan(b.projected_spent)}</div>
+                  <div class="list-row-sub tabular">${moneySpan(b.spent)} de ${moneySpan(b.monthly_limit, b.currency_code)} · proj. ${moneySpan(b.projected_spent)} (${b.pct_used}%)</div>
                 </div>
                 <span class="pill ${badgeClass}">${badgeText}</span>
               </div>
               <div class="progress-track"><div class="progress-fill ${barClass}" style="width:${pct}%"></div></div>
               <div class="list-row-actions">
+                <button class="btn btn-secondary btn-sm" data-edit-budget="${b.id}">Editar</button>
                 <button class="btn btn-danger btn-sm" data-del-budget="${b.id}">Excluir</button>
               </div>
             </div>`;
         })
         .join("");
+
+      bList.querySelectorAll("[data-edit-budget]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const budget = JSON.parse(btn.closest("[data-budget-json]").dataset.budgetJson);
+          openBudgetModal(budget);
+        });
+      });
 
       bList.querySelectorAll("[data-del-budget]").forEach((btn) => {
         btn.addEventListener("click", async () => {
@@ -1863,7 +1873,7 @@
       gList.innerHTML = goals.items
         .map(
           (g) => `
-          <div class="list-row">
+          <div class="list-row" data-goal-json="${esc(JSON.stringify(g))}">
             <div class="list-row-top">
               <div>
                 <div class="list-row-title">${esc(g.name)}</div>
@@ -1873,15 +1883,23 @@
                   ${g.linked_investment_filter ? ` · filtro "${esc(g.linked_investment_filter)}"` : ""}
                 </div>
               </div>
-              <span class="pill pill-cyan tabular">${g.progress_pct}%</span>
+              <span class="pill ${g.status === "completed" ? "pill-positive" : g.status === "paused" ? "pill-amber" : "pill-cyan"} tabular">${g.progress_pct}%</span>
             </div>
             <div class="progress-track"><div class="progress-fill cyan" style="width:${Math.min(100, g.progress_pct)}%"></div></div>
             <div class="list-row-actions">
+              <button class="btn btn-secondary btn-sm" data-edit-goal="${g.id}">Atualizar</button>
               <button class="btn btn-danger btn-sm" data-del-goal="${g.id}">Excluir</button>
             </div>
           </div>`
         )
         .join("");
+
+      gList.querySelectorAll("[data-edit-goal]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const goal = JSON.parse(btn.closest("[data-goal-json]").dataset.goalJson);
+          openGoalModal(goal);
+        });
+      });
 
       gList.querySelectorAll("[data-del-goal]").forEach((btn) => {
         btn.addEventListener("click", async () => {
@@ -2008,26 +2026,29 @@
     }
   });
 
-  document.getElementById("openNewBudgetBtn").addEventListener("click", () => {
+  function openBudgetModal(existing = null) {
+    const isEdit = Boolean(existing);
     openModal(
-      "Novo Orçamento Mensal",
+      isEdit ? "Editar Orçamento Mensal" : "Novo Orçamento Mensal",
       `
       <form id="budgetForm" class="form-grid">
         <div class="form-field full">
           <label>Categoria</label>
-          <input type="text" name="category" placeholder="Ex: Mercado" required>
+          <input type="text" name="category" value="${esc(existing ? existing.category : "")}" placeholder="Ex: Mercado" required>
         </div>
         <div class="form-field">
           <label>Limite Mensal (BRL)</label>
-          <input type="number" step="0.01" min="1" name="monthly_limit" required>
+          <input type="number" step="0.01" min="1" name="monthly_limit" value="${existing ? existing.monthly_limit : ""}" required>
         </div>
         <div class="form-field">
           <label>Moeda</label>
-          <select name="currency_code"><option value="BRL">BRL</option></select>
+          <select name="currency_code">
+            <option value="BRL" ${!existing || existing.currency_code === "BRL" ? "selected" : ""}>BRL</option>
+          </select>
         </div>
         <div class="form-actions full">
           <button type="button" class="btn btn-secondary" id="cancelBudget">Cancelar</button>
-          <button type="submit" class="btn btn-primary">Salvar</button>
+          <button type="submit" class="btn btn-primary">${isEdit ? "Salvar Alterações" : "Salvar"}</button>
         </div>
       </form>`,
       (body) => {
@@ -2036,15 +2057,27 @@
           e.preventDefault();
           const fd = new FormData(e.target);
           try {
-            await api("/api/budgets", {
-              method: "POST",
-              body: JSON.stringify({
-                category: fd.get("category"),
-                monthly_limit: Number(fd.get("monthly_limit")),
-                currency_code: fd.get("currency_code"),
-              }),
-            });
-            toast("Orçamento criado.");
+            if (isEdit) {
+              await api(`/api/budgets/${existing.id}`, {
+                method: "PATCH",
+                body: JSON.stringify({
+                  category: fd.get("category"),
+                  monthly_limit: Number(fd.get("monthly_limit")),
+                  currency_code: fd.get("currency_code"),
+                }),
+              });
+              toast("Orçamento atualizado.");
+            } else {
+              await api("/api/budgets", {
+                method: "POST",
+                body: JSON.stringify({
+                  category: fd.get("category"),
+                  monthly_limit: Number(fd.get("monthly_limit")),
+                  currency_code: fd.get("currency_code"),
+                }),
+              });
+              toast("Orçamento criado.");
+            }
             closeModal();
             loadPlanning();
           } catch (err) {
@@ -2053,36 +2086,46 @@
         });
       }
     );
-  });
+  }
 
-  document.getElementById("openNewGoalBtn").addEventListener("click", () => {
+  function openGoalModal(existing = null) {
+    const isEdit = Boolean(existing);
     openModal(
-      "Nova Meta Financeira",
+      isEdit ? "Atualizar Meta Financeira" : "Nova Meta Financeira",
       `
       <form id="goalForm" class="form-grid">
         <div class="form-field full">
           <label>Nome da Meta</label>
-          <input type="text" name="name" placeholder="Ex: Reserva de Emergência" required>
+          <input type="text" name="name" value="${esc(existing ? existing.name : "")}" placeholder="Ex: Reserva de Emergência" required>
         </div>
         <div class="form-field">
           <label>Valor Alvo (BRL)</label>
-          <input type="number" step="0.01" min="1" name="target_amount" required>
+          <input type="number" step="0.01" min="1" name="target_amount" value="${existing ? existing.target_amount : ""}" required>
         </div>
         <div class="form-field">
           <label>Valor Atual Manual (BRL)</label>
-          <input type="number" step="0.01" min="0" name="current_amount" value="0">
+          <input type="number" step="0.01" min="0" name="current_amount" value="${existing ? existing.current_amount : 0}">
         </div>
         <div class="form-field">
           <label>Data Alvo (opcional)</label>
-          <input type="date" name="target_date">
+          <input type="date" name="target_date" value="${esc(existing && existing.target_date ? existing.target_date : "")}">
         </div>
         <div class="form-field">
           <label>Filtro de Cofrinhos (opcional)</label>
-          <input type="text" name="linked_investment_filter" placeholder="Ex: Inter ou CDB">
+          <input type="text" name="linked_investment_filter" value="${esc(existing && existing.linked_investment_filter ? existing.linked_investment_filter : "")}" placeholder="Ex: Inter ou CDB">
         </div>
+        ${isEdit ? `
+        <div class="form-field full">
+          <label>Status</label>
+          <select name="status">
+            <option value="active" ${existing.status === "active" ? "selected" : ""}>Ativa</option>
+            <option value="completed" ${existing.status === "completed" ? "selected" : ""}>Concluída</option>
+            <option value="paused" ${existing.status === "paused" ? "selected" : ""}>Pausada</option>
+          </select>
+        </div>` : ""}
         <div class="form-actions full">
           <button type="button" class="btn btn-secondary" id="cancelGoal">Cancelar</button>
-          <button type="submit" class="btn btn-primary">Salvar</button>
+          <button type="submit" class="btn btn-primary">${isEdit ? "Salvar Alterações" : "Salvar"}</button>
         </div>
       </form>`,
       (body) => {
@@ -2091,17 +2134,27 @@
           e.preventDefault();
           const fd = new FormData(e.target);
           try {
-            await api("/api/goals", {
-              method: "POST",
-              body: JSON.stringify({
-                name: fd.get("name"),
-                target_amount: Number(fd.get("target_amount")),
-                current_amount: Number(fd.get("current_amount") || 0),
-                target_date: fd.get("target_date") || null,
-                linked_investment_filter: fd.get("linked_investment_filter") || null,
-              }),
-            });
-            toast("Meta criada.");
+            const payload = {
+              name: fd.get("name"),
+              target_amount: Number(fd.get("target_amount")),
+              current_amount: Number(fd.get("current_amount") || 0),
+              target_date: fd.get("target_date") || null,
+              linked_investment_filter: fd.get("linked_investment_filter") || null,
+            };
+            if (isEdit) {
+              payload.status = fd.get("status") || "active";
+              await api(`/api/goals/${existing.id}`, {
+                method: "PATCH",
+                body: JSON.stringify(payload),
+              });
+              toast("Meta atualizada.");
+            } else {
+              await api("/api/goals", {
+                method: "POST",
+                body: JSON.stringify(payload),
+              });
+              toast("Meta criada.");
+            }
             closeModal();
             loadPlanning();
           } catch (err) {
@@ -2110,7 +2163,10 @@
         });
       }
     );
-  });
+  }
+
+  document.getElementById("openNewBudgetBtn").addEventListener("click", () => openBudgetModal());
+  document.getElementById("openNewGoalBtn").addEventListener("click", () => openGoalModal());
 
   document.getElementById("openNewRuleBtn").addEventListener("click", () => {
     openRuleModal({ onDone: () => loadPlanning() });

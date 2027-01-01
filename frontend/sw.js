@@ -1,4 +1,4 @@
-const CACHE_NAME = "zt-financas-shell-v5";
+const CACHE_NAME = "zt-financas-shell-v7";
 const CORE_PATHS = new Set(["/", "/index.html", "/styles.css", "/app.js", "/manifest.json"]);
 const STATIC_ASSETS = [
   "/",
