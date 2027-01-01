@@ -344,7 +344,14 @@ def test_write_subcommands_and_mocked_sync(seeded_db: Path, capsys: pytest.Captu
         assert "--no-alerts" in called_cmd
 
 
-def test_no_secret_leak_from_env_file(tmp_path: Path, seeded_db: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_no_secret_leak_from_env_file(
+    tmp_path: Path,
+    seeded_db: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("DB_PATH", raising=False)
+    monkeypatch.delenv("PLUGGY_KEY_EXPIRES_AT", raising=False)
     fake_env = tmp_path / ".env"
     fake_env.write_text(
         "DB_PATH=" + str(seeded_db) + "\n"

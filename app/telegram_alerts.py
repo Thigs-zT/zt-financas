@@ -20,6 +20,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from app.card_cycle import resolve_card_cycle
 from app.config import Settings, load_settings
 from app.db import (
     get_connection,
@@ -461,11 +462,12 @@ def evaluate_and_send_alerts(
                 html_text=msg,
             )
 
-        # 3. Credit card billing cycle trigger
+        # 3. Credit card billing cycle trigger (uses effective close/due dates)
         cards = conn.execute(
             """
             SELECT id, institution_name, name, currency_code, balance,
-                   balance_close_date, balance_due_date
+                   balance_close_date, balance_due_date,
+                   custom_close_day, custom_due_day
             FROM accounts
             WHERE account_type = 'CREDIT'
               AND balance > 0
@@ -476,14 +478,16 @@ def evaluate_and_send_alerts(
             card_id = int(card["id"])
             card_label = f"{card['institution_name']} · {card['name']}"
             bal_brl = _to_brl(float(card["balance"]), str(card["currency_code"]), fx_rates)
-            close_raw = str(card["balance_close_date"] or "")[:10]
-            due_raw = str(card["balance_due_date"] or "")[:10]
+            cycle = resolve_card_cycle(card, today=today)
+            close_raw = str(cycle["effective_close_date"] or "")[:10]
+            due_raw = str(cycle["effective_due_date"] or "")[:10]
+            due_suffix = " (est.)" if cycle["due_date_estimated"] else ""
 
             if close_raw == today_iso:
                 lines = [
                     f"Cartão              <b>{html.escape(card_label)}</b>",
                     f"Fatura atual        <code>{_fmt_brl(bal_brl)}</code>",
-                    f"Vencimento          {_fmt_date_br(due_raw)}",
+                    f"Vencimento          {_fmt_date_br(due_raw)}{due_suffix}",
                 ]
                 msg = _build_hud("FATURA", "Fechamento da fatura hoje", lines, local_now)
                 dispatch(
@@ -504,7 +508,7 @@ def evaluate_and_send_alerts(
                     lines = [
                         f"Cartão              <b>{html.escape(card_label)}</b>",
                         f"Valor da fatura     <code>{_fmt_brl(bal_brl)}</code>",
-                        f"Vencimento          {_fmt_date_br(due_raw)} (em <code>{days_to_due}d</code>)",
+                        f"Vencimento          {_fmt_date_br(due_raw)}{due_suffix} (em <code>{days_to_due}d</code>)",
                     ]
                     msg = _build_hud("FATURA", "Vencimento próximo", lines, local_now)
                     dispatch(
@@ -517,7 +521,7 @@ def evaluate_and_send_alerts(
                     lines = [
                         f"Cartão              <b>{html.escape(card_label)}</b>",
                         f"Valor da fatura     <code>{_fmt_brl(bal_brl)}</code>",
-                        f"Vencimento          <b>HOJE</b> ({_fmt_date_br(due_raw)})",
+                        f"Vencimento          <b>HOJE</b> ({_fmt_date_br(due_raw)}){due_suffix}",
                     ]
                     msg = _build_hud("FATURA", "Fatura vence hoje", lines, local_now)
                     dispatch(

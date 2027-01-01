@@ -20,6 +20,7 @@ from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from app.card_cycle import resolve_card_cycle
 from app.categorizer import (
     apply_category_rules,
     detect_internal_movements,
@@ -136,6 +137,11 @@ class SyncRequest(BaseModel):
 class IgnoreRecurringCreate(BaseModel):
     pattern_key: str = Field(min_length=1, max_length=250)
     label: str = Field(min_length=1, max_length=250)
+
+
+class CardDatesPatch(BaseModel):
+    close_day: int | None = Field(default=None, ge=1, le=31)
+    due_day: int | None = Field(default=None, ge=1, le=31)
 
 
 # ---------------------------------------------------------------------------
@@ -742,7 +748,7 @@ def query_cards(
         """
         SELECT id, institution_name, name, currency_code, balance,
                credit_limit, available_credit_limit, balance_close_date,
-               balance_due_date, last_sync_at
+               balance_due_date, custom_close_day, custom_due_day, last_sync_at
         FROM accounts
         WHERE account_type = 'CREDIT'
         ORDER BY institution_name, name
@@ -773,6 +779,7 @@ def query_cards(
             (card_id,),
         ).fetchall()
 
+        cycle = resolve_card_cycle(c)
         cards.append(
             {
                 "id": card_id,
@@ -786,6 +793,7 @@ def query_cards(
                 "utilization_pct": util_pct,
                 "balance_close_date": c["balance_close_date"],
                 "balance_due_date": c["balance_due_date"],
+                **cycle,
                 "last_sync_at": c["last_sync_at"],
                 "transactions": [_serialize_tx_row(r) for r in tx_rows],
             }
@@ -1209,6 +1217,57 @@ def create_app(
         conn = open_db()
         try:
             return query_cards(conn, projection_months=projection_months)
+        finally:
+            conn.close()
+
+    @api.patch("/cards/{account_id}/dates")
+    def patch_card_dates(account_id: int, payload: CardDatesPatch) -> dict[str, Any]:
+        conn = open_db()
+        try:
+            existing = conn.execute(
+                """
+                SELECT id, account_type, institution_name, name, balance,
+                       balance_close_date, balance_due_date,
+                       custom_close_day, custom_due_day
+                FROM accounts
+                WHERE id = ?
+                """,
+                (account_id,),
+            ).fetchone()
+            if existing is None or str(existing["account_type"]) != "CREDIT":
+                raise HTTPException(status_code=404, detail="Credit card account not found.")
+
+            fields = payload.model_fields_set
+            new_close = payload.close_day if "close_day" in fields else existing["custom_close_day"]
+            new_due = payload.due_day if "due_day" in fields else existing["custom_due_day"]
+
+            conn.execute(
+                """
+                UPDATE accounts
+                SET custom_close_day = ?, custom_due_day = ?
+                WHERE id = ?
+                """,
+                (new_close, new_due, account_id),
+            )
+            conn.commit()
+
+            updated = conn.execute(
+                """
+                SELECT id, institution_name, name, balance,
+                       balance_close_date, balance_due_date,
+                       custom_close_day, custom_due_day
+                FROM accounts
+                WHERE id = ?
+                """,
+                (account_id,),
+            ).fetchone()
+            cycle = resolve_card_cycle(updated)
+            return {
+                "id": int(updated["id"]),
+                "institution_name": _normalize_institution_display(updated["institution_name"]),
+                "name": updated["name"],
+                **cycle,
+            }
         finally:
             conn.close()
 

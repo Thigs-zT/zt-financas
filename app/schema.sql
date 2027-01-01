@@ -14,6 +14,8 @@ CREATE TABLE IF NOT EXISTS accounts (
     available_credit_limit REAL,
     balance_close_date TEXT,
     balance_due_date TEXT,
+    custom_close_day INTEGER CHECK (custom_close_day IS NULL OR (custom_close_day >= 1 AND custom_close_day <= 31)),
+    custom_due_day INTEGER CHECK (custom_due_day IS NULL OR (custom_due_day >= 1 AND custom_due_day <= 31)),
     last_sync_at TEXT,
     raw_json TEXT,
     UNIQUE (source, external_id)

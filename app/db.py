@@ -103,6 +103,20 @@ def init_db(conn: sqlite3.Connection, seed_rules: bool = True) -> None:
     conn.execute("PRAGMA journal_mode=WAL;")
 
     # Idempotent column migrations for existing databases.
+    acc_cols = {
+        str(row[1]) for row in conn.execute("PRAGMA table_info(accounts)").fetchall()
+    }
+    if "custom_close_day" not in acc_cols:
+        conn.execute(
+            "ALTER TABLE accounts ADD COLUMN custom_close_day INTEGER "
+            "CHECK (custom_close_day IS NULL OR (custom_close_day >= 1 AND custom_close_day <= 31))"
+        )
+    if "custom_due_day" not in acc_cols:
+        conn.execute(
+            "ALTER TABLE accounts ADD COLUMN custom_due_day INTEGER "
+            "CHECK (custom_due_day IS NULL OR (custom_due_day >= 1 AND custom_due_day <= 31))"
+        )
+
     tx_cols = {
         str(row[1]) for row in conn.execute("PRAGMA table_info(transactions)").fetchall()
     }

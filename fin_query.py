@@ -421,8 +421,8 @@ def _handle_cards(args: argparse.Namespace, cfg: SafeCliConfig) -> int:
         lines.extend(
             [
                 "",
-                "| Cartão | Fatura | Limite | Disponível | Uso | Vencimento |",
-                "|---|---:|---:|---:|---:|---|",
+                "| Cartão | Fatura | Limite | Disponível | Uso | Fechamento | Vencimento |",
+                "|---|---:|---:|---:|---:|---|---|",
             ]
         )
         for c in data["cards"]:
@@ -432,9 +432,20 @@ def _handle_cards(args: argparse.Namespace, cfg: SafeCliConfig) -> int:
                 if c["available_credit_limit"] is not None
                 else "—"
             )
+            close_str = _fmt_date_br(c.get("effective_close_date") or c["balance_close_date"])
+            if close_str != "—" and c.get("custom_close_day") is not None:
+                close_str = f"{close_str} (manual)"
+
+            due_str = _fmt_date_br(c.get("effective_due_date") or c["balance_due_date"])
+            if due_str != "—":
+                if c.get("due_date_estimated"):
+                    due_str = f"{due_str} (est.)"
+                elif c.get("custom_due_day") is not None:
+                    due_str = f"{due_str} (manual)"
+
             lines.append(
                 f"| {c['institution_name']} {c['name']} | {_fmt_money(c['balance_brl'])} | "
-                f"{lim} | {avail} | {c['utilization_pct']:.1f}% | {_fmt_date_br(c['balance_due_date'])} |"
+                f"{lim} | {avail} | {c['utilization_pct']:.1f}% | {close_str} | {due_str} |"
             )
 
     if data["active_installments"]:

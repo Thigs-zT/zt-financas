@@ -629,6 +629,75 @@
   // TAB 2: Credit Cards & Installments
   // ------------------------------------------------------------------
 
+  function openCardCycleModal(card) {
+    const rawInfo = [];
+    if (card.raw_close_date) rawInfo.push(`Fech. banco: ${fmtShortDate(card.raw_close_date)}`);
+    if (card.raw_due_date) rawInfo.push(`Venc. banco: ${fmtShortDate(card.raw_due_date)}`);
+    const rawLine = rawInfo.length ? rawInfo.join(" · ") : "Banco não informou datas de ciclo.";
+
+    openModal(
+      `Ciclo — ${card.institution_name} ${card.name}`,
+      `
+      <form id="cardCycleForm" class="form-grid">
+        <div class="form-field">
+          <label>Dia de fechamento (1–31)</label>
+          <input type="number" name="close_day" min="1" max="31" value="${card.custom_close_day ?? ""}" placeholder="Automático">
+        </div>
+        <div class="form-field">
+          <label>Dia de vencimento (1–31)</label>
+          <input type="number" name="due_day" min="1" max="31" value="${card.custom_due_day ?? ""}" placeholder="Automático">
+        </div>
+        <div class="form-field full">
+          <div class="muted">${esc(rawLine)}</div>
+          <div class="muted">Se ficar em branco, datas passadas em faturas abertas são projetadas automaticamente.</div>
+        </div>
+        <div class="form-actions split full">
+          <button type="button" class="btn btn-secondary btn-sm" id="cardCycleAutoBtn">Usar automático</button>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="btn btn-secondary" id="cancelCardCycle">Cancelar</button>
+            <button type="submit" class="btn btn-primary">Salvar</button>
+          </div>
+        </div>
+      </form>`,
+      (body) => {
+        body.querySelector("#cancelCardCycle").addEventListener("click", closeModal);
+        body.querySelector("#cardCycleAutoBtn").addEventListener("click", async () => {
+          try {
+            await api(`/api/cards/${card.id}/dates`, {
+              method: "PATCH",
+              body: JSON.stringify({ close_day: null, due_day: null }),
+            });
+            toast("Ciclo revertido para modo automático.");
+            closeModal();
+            loadCards();
+          } catch (err) {
+            toast(`Erro: ${err.message}`, "error");
+          }
+        });
+        body.querySelector("#cardCycleForm").addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          const rawClose = String(fd.get("close_day") || "").trim();
+          const rawDue = String(fd.get("due_day") || "").trim();
+          try {
+            await api(`/api/cards/${card.id}/dates`, {
+              method: "PATCH",
+              body: JSON.stringify({
+                close_day: rawClose ? Number(rawClose) : null,
+                due_day: rawDue ? Number(rawDue) : null,
+              }),
+            });
+            toast("Ciclo do cartão atualizado.");
+            closeModal();
+            loadCards();
+          } catch (err) {
+            toast(`Erro: ${err.message}`, "error");
+          }
+        });
+      }
+    );
+  }
+
   async function loadCards() {
     const data = await api(`/api/cards?projection_months=${state.projectionMonths}`);
     state.cardsData = data;
@@ -642,6 +711,17 @@
           const pct = Math.min(100, c.utilization_pct || 0);
           const barClass = pct >= 85 ? "danger" : pct >= 60 ? "warning" : "";
           const selected = String(state.selectedCardId) === String(c.id);
+          const effClose = c.effective_close_date || c.balance_close_date;
+          const effDue = c.effective_due_date || c.balance_due_date;
+          const closeBadge =
+            c.custom_close_day !== null && c.custom_close_day !== undefined
+              ? `<span class="micro-badge micro-cyan">Manual</span>`
+              : "";
+          const dueBadge = c.due_date_estimated
+            ? `<span class="micro-badge micro-amber" title="Data projetada (banco retornou ${esc(fmtShortDate(c.raw_due_date))})">Estimado</span>`
+            : c.custom_due_day !== null && c.custom_due_day !== undefined
+              ? `<span class="micro-badge micro-cyan">Manual</span>`
+              : "";
           return `
             <article class="credit-card-tile ${selected ? "selected" : ""}" data-card-id="${c.id}">
               <div class="cc-top">
@@ -658,12 +738,27 @@
                 <span>Disp.: <span class="money">${c.available_credit_limit !== null ? fmtMoney(c.available_credit_limit) : "—"}</span></span>
               </div>
               <div class="cc-meta">
-                <span>Fech.: ${c.balance_close_date ? fmtShortDate(c.balance_close_date) : "—"}</span>
-                <span>Venc.: ${c.balance_due_date ? fmtShortDate(c.balance_due_date) : "—"}</span>
+                <span class="cc-date-group">Fech.: ${effClose ? fmtShortDate(effClose) : "—"} ${closeBadge}</span>
+                <span class="cc-date-group">Venc.: ${effDue ? fmtShortDate(effDue) : "—"} ${dueBadge}</span>
+              </div>
+              <div class="cc-footer">
+                <button type="button" class="cc-config-btn" data-config-card="${c.id}" title="Configurar dias de fechamento e vencimento">
+                  <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                  <span>Configurar ciclo</span>
+                </button>
               </div>
             </article>`;
         })
         .join("");
+
+      grid.querySelectorAll("[data-config-card]").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const cardId = btn.dataset.configCard;
+          const card = data.cards.find((item) => String(item.id) === String(cardId));
+          if (card) openCardCycleModal(card);
+        });
+      });
 
       grid.querySelectorAll("[data-card-id]").forEach((el) => {
         el.addEventListener("click", () => {
