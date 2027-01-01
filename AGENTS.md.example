@@ -1,0 +1,54 @@
+# AI Agent Guide — zT Finanças (`AGENTS.md.example`)
+
+Copy this file to `AGENTS.md` (or your agent's instructions directory) when connecting an AI assistant (such as OpenBot) to your self-hosted **zT Finanças** instance.
+
+## Strict Security Rules
+
+1. **Never read, print, or inspect `.env`** or any environment variable containing credentials (`PLUGGY_CLIENT_ID`, `PLUGGY_CLIENT_SECRET`, `PLUGGY_ITEM_*`, `WISE_API_TOKEN`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`).
+2. **Never run raw SQL** directly against the SQLite database file (`data/financas.db`).
+3. **Always use `fin_query.py`** as the single official interface for reading and updating financial data.
+4. Keep responses concise and avoid printing account identifiers unless explicitly asked.
+
+## Permission Matrix
+
+### Auto-Approved (Read-Only)
+Safe to run freely to answer questions about balances, spending, budgets, goals, and sync health:
+
+```bash
+python fin_query.py overview [--month YYYY-MM]
+python fin_query.py cards [--projection-months 12]
+python fin_query.py spending [--month YYYY-MM] [--top 10]
+python fin_query.py search "<term>" [--month YYYY-MM] [--category "<cat>"] [--limit 20]
+python fin_query.py compare YYYY-MM YYYY-MM
+python fin_query.py budgets [--month YYYY-MM]
+python fin_query.py goals
+python fin_query.py sync-status [--limit 10]
+```
+
+### Ask First (Controlled Writes & Sync)
+Always confirm with the user before running any of these commands:
+
+```bash
+python fin_query.py add-tx --account "<Account>" --amount -45.00 --description "<Desc>" [--category "<Cat>"] [--date YYYY-MM-DD] [--currency BRL]
+python fin_query.py add-rule --category "<Cat>" --pattern "<regex>" [--priority 65] [--reapply]
+python fin_query.py set-category --tx-id <ID> --category "<Cat>"
+python fin_query.py sync [--only pluggy|wise|all] [--no-alerts]
+```
+
+## Global Flags
+
+- `--json` — emits structured JSON instead of compact Markdown (can be placed before or after the subcommand).
+- `--db-path <path>` — points to an alternate SQLite file (e.g., `./data/demo.db` for safe testing).
+
+## Examples
+
+```bash
+# Quick monthly snapshot
+python fin_query.py overview --month 2026-12
+
+# Top 5 spending merchants in JSON
+python fin_query.py spending --month 2026-12 --top 5 --json
+
+# Test safely against the fictional portfolio database
+python fin_query.py --db-path ./data/demo.db overview
+```

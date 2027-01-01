@@ -259,6 +259,10 @@
                 <input type="search" id="txSearchInput" placeholder="Buscar descrição, categoria ou banco..." autocomplete="off">
               </div>
               <div class="toolbar-actions">
+                <button class="btn btn-secondary" id="exportCsvBtn" title="Exportar transações filtradas">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>
+                  <span>Exportar CSV</span>
+                </button>
                 <button class="btn btn-secondary" id="openImportCsvBtn">
                   <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg>
                   <span>Importar CSV</span>
@@ -446,7 +450,9 @@
                   <h2 class="card-title">Assinaturas &amp; Recorrentes</h2>
                   <p class="card-subtitle">Despesas similares detectadas em 2+ meses</p>
                 </div>
+                <button class="btn-link" id="toggleIgnoredRecBtn" type="button" hidden>Ignorados (0)</button>
               </div>
+              <div class="ignored-rec-box" id="ignoredRecurringBox" hidden></div>
               <div class="table-wrap">
                 <table class="data-table">
                   <thead>
@@ -455,6 +461,7 @@
                       <th class="num">Meses</th>
                       <th class="num">Média/mês</th>
                       <th class="num">Est. Anual</th>
+                      <th class="actions-col"></th>
                     </tr>
                   </thead>
                   <tbody id="recurringExpensesBody"></tbody>
@@ -514,6 +521,24 @@
                 </thead>
                 <tbody id="rulesBody"></tbody>
               </table>
+            </div>
+          </article>
+
+          <article class="card kura-card" id="kuraStatusCard">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Alertas Telegram (Kura)</h2>
+                <p class="card-subtitle" id="kuraSubtitle">Carregando status do bot...</p>
+              </div>
+              <div class="header-btns">
+                <span class="pill" id="kuraStatusPill">—</span>
+                <button class="btn btn-secondary btn-sm" id="sendTestAlertBtn" type="button">Enviar alerta de teste</button>
+              </div>
+            </div>
+            <div class="kura-meta-strip" id="kuraMetaStrip">
+              <div><span class="strip-label">Gatilho Gasto Alto</span><strong class="tabular money" id="kuraThreshold">—</strong></div>
+              <div><span class="strip-label">Alertas Enviados</span><strong class="tabular" id="kuraTotalSent">0</strong></div>
+              <div class="kura-last-col"><span class="strip-label">Último Alerta</span><strong id="kuraLastAlert">Nenhum ainda</strong></div>
             </div>
           </article>
 

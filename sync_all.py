@@ -12,6 +12,7 @@ from app.config import Settings, load_settings
 from app.db import get_connection, get_fx_rates, init_db
 from app.sync_pluggy import SyncResult, sync_pluggy, validate_pluggy_credentials
 from app.sync_wise import sync_wise, validate_wise_credentials
+from app.telegram_alerts import evaluate_and_send_alerts
 
 
 def _fmt_money(amount: float, currency: str = "BRL") -> str:
@@ -248,6 +249,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Valida credenciais e conexões sem gravar no banco de dados.",
     )
+    parser.add_argument(
+        "--no-alerts",
+        action="store_true",
+        help="Não dispara alertas do Telegram (Kura) após sincronizar.",
+    )
     return parser
 
 
@@ -278,8 +284,21 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         cat_result = run_post_processing(conn)
 
+        alert_line: str | None = None
+        if not args.no_alerts and settings.alerts_enabled:
+            try:
+                alert_res = evaluate_and_send_alerts(conn, settings)
+                alert_line = (
+                    f"[kura] sent={len(alert_res.sent)} "
+                    f"skipped={alert_res.skipped} errors={len(alert_res.errors)}"
+                )
+            except Exception as exc:  # noqa: BLE001
+                alert_line = f"[kura] warning: {exc}"
+
         if args.summary:
             print_summary(conn, results, cat_result)
+            if alert_line:
+                print(alert_line)
         else:
             for res in results:
                 print(
@@ -291,8 +310,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     print(f"  warning: {warn}")
             print(
                 f"[categorizer] categorized={cat_result.categorized_count} "
-                f"internal_transfer_pairs={cat_result.transfer_pairs_detected}"
+                f"internal_transfer_pairs={cat_result.transfer_pairs_detected} "
+                f"internal_movements={cat_result.internal_movements_marked}"
             )
+            if alert_line:
+                print(alert_line)
 
         if all(r.status == "error" for r in results):
             return 1

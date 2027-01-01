@@ -85,6 +85,8 @@ def test_br_category_rules_and_priority(db_conn) -> None:
         ("t12", "COMPRA MERCADO LIVRE", -149.90, "Hardware & Tech"),
         ("t13", "Rendimento de Conta de Pagamento", 0.42, "Rendimentos"),
         ("t14", "Aporte na carteira Cofrinho", -50.00, "Investimento"),
+        ("t15", "IFD*65660192 ISABEL HA .CIANORTE BRA", -8.89, "Delivery"),
+        ("t16", "Pix enviado - Ifoodcom Agencia De Restaurantes", -117.29, "Delivery"),
     ]
 
     ids = {}
@@ -98,7 +100,7 @@ def test_br_category_rules_and_priority(db_conn) -> None:
     categorized = apply_category_rules(db_conn)
     db_conn.commit()
 
-    assert categorized == 12  # t2..t8, t10..t14 matched; t1 manual skipped; t9 unmatched
+    assert categorized == 14  # t2..t8, t10..t16 matched; t1 manual skipped; t9 unmatched
 
     for ext_id, _, _, expected in samples:
         row = db_conn.execute(

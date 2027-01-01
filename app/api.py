@@ -10,12 +10,13 @@ import json
 import re
 import sqlite3
 import threading
-from datetime import date, datetime, timezone
+from datetime import date
 from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, FastAPI, HTTPException, Query, status
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -29,6 +30,7 @@ from app.config import Settings, load_settings
 from app.db import (
     get_connection,
     get_fx_rates,
+    get_recent_alerts,
     init_db,
     upsert_account,
     upsert_transaction,
@@ -36,6 +38,8 @@ from app.db import (
 )
 from app.sync_pluggy import sync_pluggy
 from app.sync_wise import sync_wise
+from app.telegram_alerts import send_test_alert
+from app.tz import current_month_brt, month_bounds, now_brt, today_brt
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
@@ -129,6 +133,11 @@ class SyncRequest(BaseModel):
     only: Literal["all", "pluggy", "wise"] = "all"
 
 
+class IgnoreRecurringCreate(BaseModel):
+    pattern_key: str = Field(min_length=1, max_length=250)
+    label: str = Field(min_length=1, max_length=250)
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -163,8 +172,7 @@ def _resolve_default_month(conn: sqlite3.Connection) -> str:
     max_m = row["max_m"] if row else None
     if max_m and _MONTH_RE.match(str(max_m)):
         return str(max_m)
-    now = datetime.now(timezone.utc)
-    return f"{now.year:04d}-{now.month:02d}"
+    return current_month_brt()
 
 
 def _validate_month_param(month: str | None, conn: sqlite3.Connection) -> str:
@@ -184,8 +192,7 @@ def _available_months(conn: sqlite3.Connection) -> list[str]:
         "SELECT DISTINCT substr(date, 1, 7) AS ym FROM transactions WHERE length(date) >= 7"
     ).fetchall()
     months = {str(r["ym"]) for r in rows if r["ym"] and _MONTH_RE.match(str(r["ym"]))}
-    now = datetime.now(timezone.utc)
-    months.add(f"{now.year:04d}-{now.month:02d}")
+    months.add(current_month_brt())
     return sorted(months, reverse=True)
 
 
@@ -203,7 +210,7 @@ def _pluggy_expiry_info(expires_at: str | None) -> dict[str, Any]:
         exp_date = date.fromisoformat(raw)
     except ValueError:
         return {"expires_at": expires_at, "days_remaining": None, "status": "unconfigured"}
-    today = datetime.now(timezone.utc).date()
+    today = today_brt()
     days_remaining = (exp_date - today).days
     if days_remaining <= 0:
         state = "expired"
@@ -291,7 +298,7 @@ def _serialize_tx_row(row: sqlite3.Row) -> dict[str, Any]:
         "external_id": row["external_id"],
         "account_id": int(row["account_id"]),
         "account_name": row["account_name"],
-        "institution_name": row["institution_name"],
+        "institution_name": _normalize_institution_display(row["institution_name"]),
         "account_type": row["account_type"],
         "source": row["source"],
         "date": row["date"],
@@ -328,29 +335,90 @@ def _fetch_tx_by_id(conn: sqlite3.Connection, tx_id: int) -> dict[str, Any] | No
     return _serialize_tx_row(row)
 
 
-def _month_cashflow(
+def _batch_monthly_cashflow(
     conn: sqlite3.Connection,
-    ym: str,
+    months_list: list[str],
     fx_rates: dict[str, float],
-) -> tuple[float, float]:
+) -> dict[str, tuple[float, float]]:
+    """Aggregate income and expenses for multiple months in a single indexed range scan."""
+    buckets: dict[str, list[float]] = {ym: [0.0, 0.0] for ym in months_list}
+    if not months_list:
+        return {}
+    start_date, _ = month_bounds(min(months_list))
+    _, end_date = month_bounds(max(months_list))
     rows = conn.execute(
         """
-        SELECT amount, currency_code
+        SELECT date, amount, currency_code
         FROM transactions
-        WHERE substr(date, 1, 7) = ?
-          AND is_internal_transfer = 0
+        WHERE is_internal_transfer = 0
+          AND date >= ? AND date <= ?
         """,
-        (ym,),
+        (start_date, end_date),
     ).fetchall()
-    income = 0.0
-    expenses = 0.0
     for r in rows:
+        ym = str(r["date"])[:7]
+        acc = buckets.get(ym)
+        if acc is None:
+            continue
         val_brl = _to_brl(float(r["amount"]), str(r["currency_code"]), fx_rates)
         if val_brl >= 0:
-            income += val_brl
+            acc[0] += val_brl
         else:
-            expenses += abs(val_brl)
-    return _round2(income), _round2(expenses)
+            acc[1] += abs(val_brl)
+    return {ym: (_round2(vals[0]), _round2(vals[1])) for ym, vals in buckets.items()}
+
+
+def _build_transaction_filters(
+    search: str | None,
+    month: str | None,
+    account_id: int | None,
+    category: str | None,
+    tx_type: str | None,
+    include_transfers: bool,
+    uncategorized_only: bool,
+) -> tuple[str, list[Any]]:
+    where: list[str] = ["1=1"]
+    params: list[Any] = []
+
+    if search and search.strip():
+        like = f"%{search.strip()}%"
+        where.append(
+            "(t.description LIKE ? OR t.description_raw LIKE ? "
+            "OR COALESCE(t.category, '') LIKE ? OR a.institution_name LIKE ?)"
+        )
+        params.extend([like, like, like, like])
+
+    if month and month.strip():
+        if not _MONTH_RE.match(month.strip()):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Invalid month format. Expected YYYY-MM.",
+            )
+        m_start, m_end = month_bounds(month.strip())
+        where.append("t.date >= ? AND t.date <= ?")
+        params.extend([m_start, m_end])
+
+    if account_id is not None:
+        where.append("t.account_id = ?")
+        params.append(account_id)
+
+    if uncategorized_only:
+        where.append("(t.category IS NULL OR TRIM(t.category) = '')")
+    elif category and category.strip():
+        if category.strip() == "__uncategorized__":
+            where.append("(t.category IS NULL OR TRIM(t.category) = '')")
+        else:
+            where.append("t.category = ?")
+            params.append(category.strip())
+
+    if tx_type and tx_type.strip().upper() in ("CREDIT", "DEBIT"):
+        where.append("t.tx_type = ?")
+        params.append(tx_type.strip().upper())
+
+    if not include_transfers:
+        where.append("t.is_internal_transfer = 0")
+
+    return " AND ".join(where), params
 
 
 def _parse_locale_number(raw: str) -> float | None:
@@ -490,6 +558,517 @@ def _parse_csv_rows(
 
 
 # ---------------------------------------------------------------------------
+# Reusable Query Functions (shared by FastAPI routes and fin_query.py CLI)
+# ---------------------------------------------------------------------------
+
+
+def query_overview(
+    conn: sqlite3.Connection,
+    month: str | None = None,
+    pluggy_key_expires_at: str | None = None,
+) -> dict[str, Any]:
+    """Compute consolidated net worth, per-institution summary, and cashflow."""
+    selected_month = _validate_month_param(month, conn)
+    prev_month = _add_months(selected_month, -1)
+    fx_rates = get_fx_rates(conn)
+
+    accounts = conn.execute(
+        "SELECT * FROM accounts ORDER BY source, institution_name, name"
+    ).fetchall()
+    investments = conn.execute("SELECT * FROM investments WHERE balance > 0").fetchall()
+
+    saldo_livre_brl = 0.0
+    wise_brl = 0.0
+    faturas_abertas_brl = 0.0
+    institutions_map: dict[str, dict[str, Any]] = {}
+
+    def get_inst(name: str) -> dict[str, Any]:
+        if name not in institutions_map:
+            institutions_map[name] = {
+                "institution_name": name,
+                "liquid_brl": 0.0,
+                "investments_brl": 0.0,
+                "credit_open_brl": 0.0,
+                "net_brl": 0.0,
+                "accounts_count": 0,
+                "active_investments_count": 0,
+            }
+        return institutions_map[name]
+
+    for acc in accounts:
+        bal_brl = _to_brl(float(acc["balance"]), str(acc["currency_code"]), fx_rates)
+        inst = get_inst(_normalize_institution_display(acc["institution_name"]))
+        inst["accounts_count"] += 1
+        if acc["account_type"] == "CREDIT":
+            faturas_abertas_brl += bal_brl
+            inst["credit_open_brl"] += bal_brl
+        elif acc["source"] == "wise":
+            wise_brl += bal_brl
+            inst["liquid_brl"] += bal_brl
+        else:
+            saldo_livre_brl += bal_brl
+            inst["liquid_brl"] += bal_brl
+
+    cofrinhos_brl = 0.0
+    for inv in investments:
+        bal_brl = _to_brl(float(inv["balance"]), str(inv["currency_code"]), fx_rates)
+        cofrinhos_brl += bal_brl
+        inst = get_inst(_normalize_institution_display(inv["institution_name"]))
+        inst["investments_brl"] += bal_brl
+        inst["active_investments_count"] += 1
+
+    institutions = []
+    for inst in institutions_map.values():
+        inst["liquid_brl"] = _round2(inst["liquid_brl"])
+        inst["investments_brl"] = _round2(inst["investments_brl"])
+        inst["credit_open_brl"] = _round2(inst["credit_open_brl"])
+        inst["net_brl"] = _round2(
+            inst["liquid_brl"] + inst["investments_brl"] - inst["credit_open_brl"]
+        )
+        institutions.append(inst)
+    institutions.sort(key=lambda x: x["net_brl"], reverse=True)
+
+    ativos_brutos_brl = saldo_livre_brl + cofrinhos_brl + wise_brl
+    patrimonio_liquido_brl = ativos_brutos_brl - faturas_abertas_brl
+
+    month_window = [_add_months(selected_month, offset) for offset in range(-5, 1)]
+    cf_map = _batch_monthly_cashflow(conn, month_window, fx_rates)
+
+    income, expenses = cf_map.get(selected_month, (0.0, 0.0))
+    net = _round2(income - expenses)
+    savings_rate = round((net / income) * 100.0, 1) if income > 0 else 0.0
+
+    prev_income, prev_expenses = cf_map.get(prev_month, (0.0, 0.0))
+    prev_net = _round2(prev_income - prev_expenses)
+
+    recent_cashflow = [
+        {
+            "month": ym,
+            "income": cf_map[ym][0],
+            "expenses": cf_map[ym][1],
+            "net": _round2(cf_map[ym][0] - cf_map[ym][1]),
+        }
+        for ym in month_window
+    ]
+
+    sel_start, sel_end = month_bounds(selected_month)
+    cat_rows = conn.execute(
+        """
+        SELECT COALESCE(NULLIF(TRIM(category), ''), 'Sem categoria') AS cat,
+               amount, currency_code
+        FROM transactions
+        WHERE is_internal_transfer = 0
+          AND date >= ? AND date <= ?
+          AND amount < 0
+        """,
+        (sel_start, sel_end),
+    ).fetchall()
+    cat_totals: dict[str, float] = {}
+    for r in cat_rows:
+        val = abs(_to_brl(float(r["amount"]), str(r["currency_code"]), fx_rates))
+        cat_totals[str(r["cat"])] = cat_totals.get(str(r["cat"]), 0.0) + val
+
+    top_categories = [
+        {
+            "category": cat,
+            "amount": _round2(amt),
+            "pct": round((amt / expenses) * 100.0, 1) if expenses > 0 else 0.0,
+        }
+        for cat, amt in sorted(cat_totals.items(), key=lambda kv: kv[1], reverse=True)
+    ]
+
+    uncategorized_count = int(
+        conn.execute(
+            """
+            SELECT COUNT(*) FROM transactions
+            WHERE category IS NULL OR TRIM(category) = ''
+            """
+        ).fetchone()[0]
+    )
+
+    last_sync_row = conn.execute(
+        """
+        SELECT id, source, status, started_at, finished_at,
+               accounts_synced, investments_synced, transactions_new,
+               transactions_updated, message
+        FROM sync_logs
+        ORDER BY id DESC
+        LIMIT 1
+        """
+    ).fetchone()
+    last_sync = dict(last_sync_row) if last_sync_row else None
+
+    return {
+        "selected_month": selected_month,
+        "available_months": _available_months(conn),
+        "totals": {
+            "patrimonio_liquido_brl": _round2(patrimonio_liquido_brl),
+            "ativos_brutos_brl": _round2(ativos_brutos_brl),
+            "saldo_livre_brl": _round2(saldo_livre_brl),
+            "cofrinhos_brl": _round2(cofrinhos_brl),
+            "wise_brl": _round2(wise_brl),
+            "faturas_abertas_brl": _round2(faturas_abertas_brl),
+        },
+        "institutions": institutions,
+        "cashflow": {
+            "income": income,
+            "expenses": expenses,
+            "net": net,
+            "savings_rate": savings_rate,
+            "prev_month": prev_month,
+            "prev_income": prev_income,
+            "prev_expenses": prev_expenses,
+            "prev_net": prev_net,
+            "income_delta_pct": _pct_delta(income, prev_income),
+            "expenses_delta_pct": _pct_delta(expenses, prev_expenses),
+            "net_delta_pct": _pct_delta(net, prev_net),
+        },
+        "recent_cashflow": recent_cashflow,
+        "top_categories": top_categories,
+        "uncategorized_count": uncategorized_count,
+        "fx_rates": fx_rates,
+        "last_sync": last_sync,
+        "pluggy_key_expiry": _pluggy_expiry_info(pluggy_key_expires_at),
+    }
+
+
+def query_cards(
+    conn: sqlite3.Connection,
+    projection_months: int = 12,
+) -> dict[str, Any]:
+    """List credit cards, utilization, recent transactions, and installment projection."""
+    fx_rates = get_fx_rates(conn)
+    card_rows = conn.execute(
+        """
+        SELECT id, institution_name, name, currency_code, balance,
+               credit_limit, available_credit_limit, balance_close_date,
+               balance_due_date, last_sync_at
+        FROM accounts
+        WHERE account_type = 'CREDIT'
+        ORDER BY institution_name, name
+        """
+    ).fetchall()
+
+    cards: list[dict[str, Any]] = []
+    for c in card_rows:
+        card_id = int(c["id"])
+        bal = float(c["balance"])
+        limit = float(c["credit_limit"]) if c["credit_limit"] is not None else None
+        avail = (
+            float(c["available_credit_limit"])
+            if c["available_credit_limit"] is not None
+            else None
+        )
+        util_pct = round((bal / limit) * 100.0, 1) if limit and limit > 0 else 0.0
+
+        tx_rows = conn.execute(
+            """
+            SELECT t.*, a.name AS account_name, a.institution_name, a.account_type
+            FROM transactions t
+            JOIN accounts a ON a.id = t.account_id
+            WHERE t.account_id = ?
+            ORDER BY t.date DESC, t.id DESC
+            LIMIT 100
+            """,
+            (card_id,),
+        ).fetchall()
+
+        cards.append(
+            {
+                "id": card_id,
+                "institution_name": _normalize_institution_display(c["institution_name"]),
+                "name": c["name"],
+                "currency_code": c["currency_code"],
+                "balance": _round2(bal),
+                "balance_brl": _round2(_to_brl(bal, str(c["currency_code"]), fx_rates)),
+                "credit_limit": _round2(limit) if limit is not None else None,
+                "available_credit_limit": _round2(avail) if avail is not None else None,
+                "utilization_pct": util_pct,
+                "balance_close_date": c["balance_close_date"],
+                "balance_due_date": c["balance_due_date"],
+                "last_sync_at": c["last_sync_at"],
+                "transactions": [_serialize_tx_row(r) for r in tx_rows],
+            }
+        )
+
+    inst_rows = conn.execute(
+        """
+        SELECT t.account_id, t.date, t.description, t.amount, t.currency_code,
+               t.installment_number, t.total_installments,
+               a.institution_name, a.name AS account_name
+        FROM transactions t
+        JOIN accounts a ON a.id = t.account_id
+        WHERE a.account_type = 'CREDIT'
+          AND t.tx_type = 'DEBIT'
+          AND t.installment_number IS NOT NULL
+          AND t.total_installments IS NOT NULL
+          AND t.total_installments > 1
+        ORDER BY t.date ASC, t.installment_number ASC
+        """
+    ).fetchall()
+
+    series_buckets: dict[tuple[int, str, int], list[dict[str, Any]]] = {}
+    for r in inst_rows:
+        inst_num = int(r["installment_number"])
+        total_inst = int(r["total_installments"])
+        abs_amt_brl = _round2(
+            abs(_to_brl(float(r["amount"]), str(r["currency_code"]), fx_rates))
+        )
+        norm_desc = _normalize_merchant(r["description"])
+        base_key = (int(r["account_id"]), norm_desc.lower(), total_inst)
+        clusters = series_buckets.setdefault(base_key, [])
+        matched_plan = None
+        for plan in clusters:
+            tol = max(1.0, plan["installment_amount"] * 0.05)
+            if abs(abs_amt_brl - plan["installment_amount"]) <= tol:
+                matched_plan = plan
+                break
+        if matched_plan is None:
+            clusters.append(
+                {
+                    "account_id": int(r["account_id"]),
+                    "card_label": f"{_normalize_institution_display(r['institution_name'])} {r['account_name']}",
+                    "description": norm_desc,
+                    "max_inst": inst_num,
+                    "total_installments": total_inst,
+                    "latest_date": str(r["date"])[:10],
+                    "installment_amount": abs_amt_brl,
+                }
+            )
+        elif inst_num >= matched_plan["max_inst"] or (
+            inst_num == matched_plan["max_inst"]
+            and str(r["date"])[:10] > matched_plan["latest_date"]
+        ):
+            matched_plan["max_inst"] = inst_num
+            matched_plan["latest_date"] = str(r["date"])[:10]
+            matched_plan["installment_amount"] = abs_amt_brl
+
+    all_series = [plan for clusters in series_buckets.values() for plan in clusters]
+
+    ref_month = _resolve_default_month(conn)
+    buckets: dict[str, dict[str, Any]] = {}
+    for offset in range(1, projection_months + 1):
+        ym = _add_months(ref_month, offset)
+        buckets[ym] = {"month": ym, "total": 0.0, "by_card": {}, "items": []}
+
+    active_installments: list[dict[str, Any]] = []
+    for plan in all_series:
+        remaining = plan["total_installments"] - plan["max_inst"]
+        if remaining <= 0:
+            continue
+        latest_ym = plan["latest_date"][:7]
+        active_installments.append(
+            {
+                "account_id": plan["account_id"],
+                "card_label": plan["card_label"],
+                "description": plan["description"],
+                "current_installment": plan["max_inst"],
+                "total_installments": plan["total_installments"],
+                "remaining_installments": remaining,
+                "installment_amount": _round2(plan["installment_amount"]),
+                "remaining_total": _round2(remaining * plan["installment_amount"]),
+                "last_posted_date": plan["latest_date"],
+            }
+        )
+        for k in range(1, remaining + 1):
+            target_ym = _add_months(latest_ym, k)
+            if target_ym in buckets:
+                b = buckets[target_ym]
+                amt = plan["installment_amount"]
+                b["total"] = _round2(b["total"] + amt)
+                lbl = plan["card_label"]
+                b["by_card"][lbl] = _round2(b["by_card"].get(lbl, 0.0) + amt)
+                b["items"].append(
+                    {
+                        "card_label": lbl,
+                        "description": plan["description"],
+                        "installment": f"{plan['max_inst'] + k}/{plan['total_installments']}",
+                        "amount": _round2(amt),
+                    }
+                )
+
+    projection = [buckets[k] for k in sorted(buckets.keys())]
+    total_limit = sum(c["credit_limit"] or 0.0 for c in cards)
+    total_balance = sum(c["balance_brl"] for c in cards)
+
+    return {
+        "cards": cards,
+        "reference_month": ref_month,
+        "totals": {
+            "balance_brl": _round2(total_balance),
+            "credit_limit_brl": _round2(total_limit),
+            "utilization_pct": round((total_balance / total_limit) * 100.0, 1)
+            if total_limit > 0
+            else 0.0,
+            "active_installments_remaining_brl": _round2(
+                sum(i["remaining_total"] for i in active_installments)
+            ),
+        },
+        "active_installments": sorted(
+            active_installments, key=lambda x: x["remaining_total"], reverse=True
+        ),
+        "projection": projection,
+    }
+
+
+def query_budgets(
+    conn: sqlite3.Connection,
+    month: str | None = None,
+) -> dict[str, Any]:
+    """Compute monthly budget consumption and pace projection."""
+    selected_month = _validate_month_param(month, conn)
+    fx_rates = get_fx_rates(conn)
+    y = int(selected_month[:4])
+    m = int(selected_month[5:7])
+    _, days_in_month = calendar.monthrange(y, m)
+    today = today_brt()
+    if y == today.year and m == today.month:
+        elapsed_days = max(1, today.day)
+    elif (y, m) < (today.year, today.month):
+        elapsed_days = days_in_month
+    else:
+        elapsed_days = 1
+
+    b_start, b_end = month_bounds(selected_month)
+    spend_rows = conn.execute(
+        """
+        SELECT category, amount, currency_code
+        FROM transactions
+        WHERE is_internal_transfer = 0
+          AND date >= ? AND date <= ?
+          AND amount < 0
+          AND category IS NOT NULL
+        """,
+        (b_start, b_end),
+    ).fetchall()
+    spent_by_cat: dict[str, float] = {}
+    for r in spend_rows:
+        cat = str(r["category"])
+        val = abs(_to_brl(float(r["amount"]), str(r["currency_code"]), fx_rates))
+        spent_by_cat[cat] = spent_by_cat.get(cat, 0.0) + val
+
+    rows = conn.execute(
+        "SELECT id, category, monthly_limit, currency_code, is_active FROM budgets ORDER BY category"
+    ).fetchall()
+    items = []
+    for r in rows:
+        limit = float(r["monthly_limit"])
+        limit_brl = _to_brl(limit, str(r["currency_code"]), fx_rates)
+        spent = spent_by_cat.get(str(r["category"]), 0.0)
+        pct_used = round((spent / limit_brl) * 100.0, 1) if limit_brl > 0 else 0.0
+        projected = (spent / elapsed_days) * days_in_month
+        projected_pct = round((projected / limit_brl) * 100.0, 1) if limit_brl > 0 else 0.0
+        if spent > limit_brl or pct_used >= 100:
+            pace_status = "exceeded"
+        elif projected > limit_brl or pct_used >= 80:
+            pace_status = "warning"
+        else:
+            pace_status = "ok"
+
+        items.append(
+            {
+                "id": int(r["id"]),
+                "category": r["category"],
+                "monthly_limit": _round2(limit),
+                "currency_code": r["currency_code"],
+                "is_active": bool(r["is_active"]),
+                "spent": _round2(spent),
+                "remaining": _round2(limit_brl - spent),
+                "pct_used": pct_used,
+                "projected_spent": _round2(projected),
+                "projected_pct": projected_pct,
+                "pace_status": pace_status,
+            }
+        )
+
+    return {
+        "month": selected_month,
+        "elapsed_days": elapsed_days,
+        "days_in_month": days_in_month,
+        "items": items,
+    }
+
+
+def query_goals(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Compute progress of financial goals including optional investment links."""
+    fx_rates = get_fx_rates(conn)
+    inv_rows = conn.execute(
+        "SELECT institution_name, name, subtype, balance, currency_code FROM investments WHERE balance > 0"
+    ).fetchall()
+    rows = conn.execute("SELECT * FROM goals ORDER BY status, target_date, id").fetchall()
+    today = today_brt()
+
+    items = []
+    for r in rows:
+        target = float(r["target_amount"])
+        manual_current = float(r["current_amount"])
+        flt = (r["linked_investment_filter"] or "").strip()
+        linked_amt = 0.0
+        if flt:
+            flt_lower = flt.lower()
+            for inv in inv_rows:
+                hay = f"{inv['institution_name']} {inv['name']} {inv['subtype'] or ''}".lower()
+                if flt_lower in hay:
+                    linked_amt += _to_brl(
+                        float(inv["balance"]), str(inv["currency_code"]), fx_rates
+                    )
+        effective_current = manual_current + linked_amt if flt else manual_current
+        progress_pct = (
+            min(100.0, round((effective_current / target) * 100.0, 1))
+            if target > 0
+            else 0.0
+        )
+        days_to_target = None
+        if r["target_date"]:
+            parsed_target = _parse_flexible_date(str(r["target_date"]))
+            if parsed_target:
+                days_to_target = (date.fromisoformat(parsed_target) - today).days
+
+        items.append(
+            {
+                "id": int(r["id"]),
+                "name": r["name"],
+                "target_amount": _round2(target),
+                "current_amount": _round2(manual_current),
+                "linked_investment_filter": r["linked_investment_filter"],
+                "linked_amount": _round2(linked_amt),
+                "effective_current_amount": _round2(effective_current),
+                "remaining_amount": _round2(max(0.0, target - effective_current)),
+                "progress_pct": progress_pct,
+                "target_date": r["target_date"],
+                "days_to_target": days_to_target,
+                "status": r["status"],
+            }
+        )
+    return {"items": items}
+
+
+def query_sync_logs(
+    conn: sqlite3.Connection,
+    limit: int = 20,
+    pluggy_key_expires_at: str | None = None,
+    sync_in_progress: bool = False,
+) -> dict[str, Any]:
+    """Return recent synchronization logs and Pluggy key expiry metadata."""
+    rows = conn.execute(
+        """
+        SELECT id, started_at, finished_at, source, status,
+               accounts_synced, investments_synced, transactions_new,
+               transactions_updated, message
+        FROM sync_logs
+        ORDER BY id DESC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    return {
+        "items": [dict(r) for r in rows],
+        "sync_in_progress": sync_in_progress,
+        "pluggy_key_expiry": _pluggy_expiry_info(pluggy_key_expires_at),
+    }
+
+
+# ---------------------------------------------------------------------------
 # App Factory
 # ---------------------------------------------------------------------------
 
@@ -534,165 +1113,11 @@ def create_app(
     def get_overview(month: str | None = None) -> dict[str, Any]:
         conn = open_db()
         try:
-            selected_month = _validate_month_param(month, conn)
-            prev_month = _add_months(selected_month, -1)
-            fx_rates = get_fx_rates(conn)
-
-            accounts = conn.execute("SELECT * FROM accounts ORDER BY source, institution_name, name").fetchall()
-            investments = conn.execute("SELECT * FROM investments WHERE balance > 0").fetchall()
-
-            saldo_livre_brl = 0.0
-            wise_brl = 0.0
-            faturas_abertas_brl = 0.0
-            institutions_map: dict[str, dict[str, Any]] = {}
-
-            def get_inst(name: str) -> dict[str, Any]:
-                if name not in institutions_map:
-                    institutions_map[name] = {
-                        "institution_name": name,
-                        "liquid_brl": 0.0,
-                        "investments_brl": 0.0,
-                        "credit_open_brl": 0.0,
-                        "net_brl": 0.0,
-                        "accounts_count": 0,
-                        "active_investments_count": 0,
-                    }
-                return institutions_map[name]
-
-            for acc in accounts:
-                bal_brl = _to_brl(float(acc["balance"]), str(acc["currency_code"]), fx_rates)
-                inst = get_inst(_normalize_institution_display(acc["institution_name"]))
-                inst["accounts_count"] += 1
-                if acc["account_type"] == "CREDIT":
-                    faturas_abertas_brl += bal_brl
-                    inst["credit_open_brl"] += bal_brl
-                elif acc["source"] == "wise":
-                    wise_brl += bal_brl
-                    inst["liquid_brl"] += bal_brl
-                else:
-                    saldo_livre_brl += bal_brl
-                    inst["liquid_brl"] += bal_brl
-
-            cofrinhos_brl = 0.0
-            for inv in investments:
-                bal_brl = _to_brl(float(inv["balance"]), str(inv["currency_code"]), fx_rates)
-                cofrinhos_brl += bal_brl
-                inst = get_inst(_normalize_institution_display(inv["institution_name"]))
-                inst["investments_brl"] += bal_brl
-                inst["active_investments_count"] += 1
-
-            institutions = []
-            for inst in institutions_map.values():
-                inst["liquid_brl"] = _round2(inst["liquid_brl"])
-                inst["investments_brl"] = _round2(inst["investments_brl"])
-                inst["credit_open_brl"] = _round2(inst["credit_open_brl"])
-                inst["net_brl"] = _round2(
-                    inst["liquid_brl"] + inst["investments_brl"] - inst["credit_open_brl"]
-                )
-                institutions.append(inst)
-            institutions.sort(key=lambda x: x["net_brl"], reverse=True)
-
-            ativos_brutos_brl = saldo_livre_brl + cofrinhos_brl + wise_brl
-            patrimonio_liquido_brl = ativos_brutos_brl - faturas_abertas_brl
-
-            income, expenses = _month_cashflow(conn, selected_month, fx_rates)
-            net = _round2(income - expenses)
-            savings_rate = round((net / income) * 100.0, 1) if income > 0 else 0.0
-
-            prev_income, prev_expenses = _month_cashflow(conn, prev_month, fx_rates)
-            prev_net = _round2(prev_income - prev_expenses)
-
-            recent_cashflow = []
-            for offset in range(-5, 1):
-                ym = _add_months(selected_month, offset)
-                m_inc, m_exp = _month_cashflow(conn, ym, fx_rates)
-                recent_cashflow.append(
-                    {
-                        "month": ym,
-                        "income": m_inc,
-                        "expenses": m_exp,
-                        "net": _round2(m_inc - m_exp),
-                    }
-                )
-
-            cat_rows = conn.execute(
-                """
-                SELECT COALESCE(NULLIF(TRIM(category), ''), 'Sem categoria') AS cat,
-                       amount, currency_code
-                FROM transactions
-                WHERE substr(date, 1, 7) = ?
-                  AND is_internal_transfer = 0
-                  AND amount < 0
-                """,
-                (selected_month,),
-            ).fetchall()
-            cat_totals: dict[str, float] = {}
-            for r in cat_rows:
-                val = abs(_to_brl(float(r["amount"]), str(r["currency_code"]), fx_rates))
-                cat_totals[str(r["cat"])] = cat_totals.get(str(r["cat"]), 0.0) + val
-
-            top_categories = [
-                {
-                    "category": cat,
-                    "amount": _round2(amt),
-                    "pct": round((amt / expenses) * 100.0, 1) if expenses > 0 else 0.0,
-                }
-                for cat, amt in sorted(cat_totals.items(), key=lambda kv: kv[1], reverse=True)
-            ]
-
-            uncategorized_count = int(
-                conn.execute(
-                    """
-                    SELECT COUNT(*) FROM transactions
-                    WHERE category IS NULL OR TRIM(category) = ''
-                    """
-                ).fetchone()[0]
+            return query_overview(
+                conn,
+                month=month,
+                pluggy_key_expires_at=resolved_settings.pluggy_key_expires_at,
             )
-
-            last_sync_row = conn.execute(
-                """
-                SELECT id, source, status, started_at, finished_at,
-                       accounts_synced, investments_synced, transactions_new,
-                       transactions_updated, message
-                FROM sync_logs
-                ORDER BY id DESC
-                LIMIT 1
-                """
-            ).fetchone()
-            last_sync = dict(last_sync_row) if last_sync_row else None
-
-            return {
-                "selected_month": selected_month,
-                "available_months": _available_months(conn),
-                "totals": {
-                    "patrimonio_liquido_brl": _round2(patrimonio_liquido_brl),
-                    "ativos_brutos_brl": _round2(ativos_brutos_brl),
-                    "saldo_livre_brl": _round2(saldo_livre_brl),
-                    "cofrinhos_brl": _round2(cofrinhos_brl),
-                    "wise_brl": _round2(wise_brl),
-                    "faturas_abertas_brl": _round2(faturas_abertas_brl),
-                },
-                "institutions": institutions,
-                "cashflow": {
-                    "income": income,
-                    "expenses": expenses,
-                    "net": net,
-                    "savings_rate": savings_rate,
-                    "prev_month": prev_month,
-                    "prev_income": prev_income,
-                    "prev_expenses": prev_expenses,
-                    "prev_net": prev_net,
-                    "income_delta_pct": _pct_delta(income, prev_income),
-                    "expenses_delta_pct": _pct_delta(expenses, prev_expenses),
-                    "net_delta_pct": _pct_delta(net, prev_net),
-                },
-                "recent_cashflow": recent_cashflow,
-                "top_categories": top_categories,
-                "uncategorized_count": uncategorized_count,
-                "fx_rates": fx_rates,
-                "last_sync": last_sync,
-                "pluggy_key_expiry": _pluggy_expiry_info(resolved_settings.pluggy_key_expires_at),
-            }
         finally:
             conn.close()
 
@@ -783,183 +1208,7 @@ def create_app(
     ) -> dict[str, Any]:
         conn = open_db()
         try:
-            fx_rates = get_fx_rates(conn)
-            card_rows = conn.execute(
-                """
-                SELECT id, institution_name, name, currency_code, balance,
-                       credit_limit, available_credit_limit, balance_close_date,
-                       balance_due_date, last_sync_at
-                FROM accounts
-                WHERE account_type = 'CREDIT'
-                ORDER BY institution_name, name
-                """
-            ).fetchall()
-
-            cards: list[dict[str, Any]] = []
-            card_names: dict[int, str] = {}
-
-            for c in card_rows:
-                card_id = int(c["id"])
-                card_label = f"{c['institution_name']} {c['name']}"
-                card_names[card_id] = card_label
-                bal = float(c["balance"])
-                limit = float(c["credit_limit"]) if c["credit_limit"] is not None else None
-                avail = (
-                    float(c["available_credit_limit"])
-                    if c["available_credit_limit"] is not None
-                    else None
-                )
-                util_pct = round((bal / limit) * 100.0, 1) if limit and limit > 0 else 0.0
-
-                tx_rows = conn.execute(
-                    """
-                    SELECT t.*, a.name AS account_name, a.institution_name, a.account_type
-                    FROM transactions t
-                    JOIN accounts a ON a.id = t.account_id
-                    WHERE t.account_id = ?
-                    ORDER BY t.date DESC, t.id DESC
-                    LIMIT 100
-                    """,
-                    (card_id,),
-                ).fetchall()
-
-                cards.append(
-                    {
-                        "id": card_id,
-                        "institution_name": c["institution_name"],
-                        "name": c["name"],
-                        "currency_code": c["currency_code"],
-                        "balance": _round2(bal),
-                        "balance_brl": _round2(_to_brl(bal, str(c["currency_code"]), fx_rates)),
-                        "credit_limit": _round2(limit) if limit is not None else None,
-                        "available_credit_limit": _round2(avail) if avail is not None else None,
-                        "utilization_pct": util_pct,
-                        "balance_close_date": c["balance_close_date"],
-                        "balance_due_date": c["balance_due_date"],
-                        "last_sync_at": c["last_sync_at"],
-                        "transactions": [_serialize_tx_row(r) for r in tx_rows],
-                    }
-                )
-
-            # Build installment projection strictly from active (incomplete) plans.
-            inst_rows = conn.execute(
-                """
-                SELECT t.account_id, t.date, t.description, t.amount, t.currency_code,
-                       t.installment_number, t.total_installments,
-                       a.institution_name, a.name AS account_name
-                FROM transactions t
-                JOIN accounts a ON a.id = t.account_id
-                WHERE a.account_type = 'CREDIT'
-                  AND t.tx_type = 'DEBIT'
-                  AND t.installment_number IS NOT NULL
-                  AND t.total_installments IS NOT NULL
-                  AND t.total_installments > 1
-                ORDER BY t.date ASC, t.installment_number ASC
-                """
-            ).fetchall()
-
-            series_buckets: dict[tuple[int, str, int], list[dict[str, Any]]] = {}
-            for r in inst_rows:
-                inst_num = int(r["installment_number"])
-                total_inst = int(r["total_installments"])
-                abs_amt_brl = _round2(
-                    abs(_to_brl(float(r["amount"]), str(r["currency_code"]), fx_rates))
-                )
-                norm_desc = _normalize_merchant(r["description"])
-                base_key = (int(r["account_id"]), norm_desc.lower(), total_inst)
-                clusters = series_buckets.setdefault(base_key, [])
-                matched_plan = None
-                for plan in clusters:
-                    tol = max(1.0, plan["installment_amount"] * 0.05)
-                    if abs(abs_amt_brl - plan["installment_amount"]) <= tol:
-                        matched_plan = plan
-                        break
-                if matched_plan is None:
-                    clusters.append(
-                        {
-                            "account_id": int(r["account_id"]),
-                            "card_label": f"{r['institution_name']} {r['account_name']}",
-                            "description": norm_desc,
-                            "max_inst": inst_num,
-                            "total_installments": total_inst,
-                            "latest_date": str(r["date"])[:10],
-                            "installment_amount": abs_amt_brl,
-                        }
-                    )
-                elif inst_num >= matched_plan["max_inst"] or (
-                    inst_num == matched_plan["max_inst"]
-                    and str(r["date"])[:10] > matched_plan["latest_date"]
-                ):
-                    matched_plan["max_inst"] = inst_num
-                    matched_plan["latest_date"] = str(r["date"])[:10]
-                    matched_plan["installment_amount"] = abs_amt_brl
-
-            all_series = [plan for clusters in series_buckets.values() for plan in clusters]
-
-            ref_month = _resolve_default_month(conn)
-            buckets: dict[str, dict[str, Any]] = {}
-            for offset in range(1, projection_months + 1):
-                ym = _add_months(ref_month, offset)
-                buckets[ym] = {"month": ym, "total": 0.0, "by_card": {}, "items": []}
-
-            active_installments: list[dict[str, Any]] = []
-            for plan in all_series:
-                remaining = plan["total_installments"] - plan["max_inst"]
-                if remaining <= 0:
-                    continue
-                latest_ym = plan["latest_date"][:7]
-                active_installments.append(
-                    {
-                        "account_id": plan["account_id"],
-                        "card_label": plan["card_label"],
-                        "description": plan["description"],
-                        "current_installment": plan["max_inst"],
-                        "total_installments": plan["total_installments"],
-                        "remaining_installments": remaining,
-                        "installment_amount": _round2(plan["installment_amount"]),
-                        "remaining_total": _round2(remaining * plan["installment_amount"]),
-                        "last_posted_date": plan["latest_date"],
-                    }
-                )
-                for k in range(1, remaining + 1):
-                    target_ym = _add_months(latest_ym, k)
-                    if target_ym in buckets:
-                        b = buckets[target_ym]
-                        amt = plan["installment_amount"]
-                        b["total"] = _round2(b["total"] + amt)
-                        lbl = plan["card_label"]
-                        b["by_card"][lbl] = _round2(b["by_card"].get(lbl, 0.0) + amt)
-                        b["items"].append(
-                            {
-                                "card_label": lbl,
-                                "description": plan["description"],
-                                "installment": f"{plan['max_inst'] + k}/{plan['total_installments']}",
-                                "amount": _round2(amt),
-                            }
-                        )
-
-            projection = [buckets[k] for k in sorted(buckets.keys())]
-            total_limit = sum(c["credit_limit"] or 0.0 for c in cards)
-            total_balance = sum(c["balance_brl"] for c in cards)
-
-            return {
-                "cards": cards,
-                "reference_month": ref_month,
-                "totals": {
-                    "balance_brl": _round2(total_balance),
-                    "credit_limit_brl": _round2(total_limit),
-                    "utilization_pct": round((total_balance / total_limit) * 100.0, 1)
-                    if total_limit > 0
-                    else 0.0,
-                    "active_installments_remaining_brl": _round2(
-                        sum(i["remaining_total"] for i in active_installments)
-                    ),
-                },
-                "active_installments": sorted(
-                    active_installments, key=lambda x: x["remaining_total"], reverse=True
-                ),
-                "projection": projection,
-            }
+            return query_cards(conn, projection_months=projection_months)
         finally:
             conn.close()
 
@@ -1069,47 +1318,15 @@ def create_app(
         conn = open_db()
         try:
             fx_rates = get_fx_rates(conn)
-            where: list[str] = ["1=1"]
-            params: list[Any] = []
-
-            if search and search.strip():
-                like = f"%{search.strip()}%"
-                where.append(
-                    "(t.description LIKE ? OR t.description_raw LIKE ? "
-                    "OR COALESCE(t.category, '') LIKE ? OR a.institution_name LIKE ?)"
-                )
-                params.extend([like, like, like, like])
-
-            if month and month.strip():
-                if not _MONTH_RE.match(month.strip()):
-                    raise HTTPException(
-                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                        detail="Invalid month format. Expected YYYY-MM.",
-                    )
-                where.append("substr(t.date, 1, 7) = ?")
-                params.append(month.strip())
-
-            if account_id is not None:
-                where.append("t.account_id = ?")
-                params.append(account_id)
-
-            if uncategorized_only:
-                where.append("(t.category IS NULL OR TRIM(t.category) = '')")
-            elif category and category.strip():
-                if category.strip() == "__uncategorized__":
-                    where.append("(t.category IS NULL OR TRIM(t.category) = '')")
-                else:
-                    where.append("t.category = ?")
-                    params.append(category.strip())
-
-            if tx_type and tx_type.strip().upper() in ("CREDIT", "DEBIT"):
-                where.append("t.tx_type = ?")
-                params.append(tx_type.strip().upper())
-
-            if not include_transfers:
-                where.append("t.is_internal_transfer = 0")
-
-            where_sql = " AND ".join(where)
+            where_sql, params = _build_transaction_filters(
+                search=search,
+                month=month,
+                account_id=account_id,
+                category=category,
+                tx_type=tx_type,
+                include_transfers=include_transfers,
+                uncategorized_only=uncategorized_only,
+            )
 
             summary_rows = conn.execute(
                 f"""
@@ -1179,6 +1396,90 @@ def create_app(
                 "uncategorized_count": uncategorized_global,
                 "categories": categories,
             }
+        finally:
+            conn.close()
+
+    @api.get("/transactions/export")
+    def export_transactions_csv(
+        search: str | None = None,
+        month: str | None = None,
+        account_id: int | None = None,
+        category: str | None = None,
+        tx_type: str | None = None,
+        include_transfers: bool = True,
+        uncategorized_only: bool = False,
+    ) -> Response:
+        conn = open_db()
+        try:
+            where_sql, params = _build_transaction_filters(
+                search=search,
+                month=month,
+                account_id=account_id,
+                category=category,
+                tx_type=tx_type,
+                include_transfers=include_transfers,
+                uncategorized_only=uncategorized_only,
+            )
+            rows = conn.execute(
+                f"""
+                SELECT t.*, a.name AS account_name, a.institution_name, a.account_type
+                FROM transactions t
+                JOIN accounts a ON a.id = t.account_id
+                WHERE {where_sql}
+                ORDER BY t.date DESC, t.id DESC
+                """,
+                params,
+            ).fetchall()
+
+            buf = io.StringIO()
+            writer = csv.writer(buf, delimiter=";")
+            writer.writerow(
+                [
+                    "Data",
+                    "Descrição",
+                    "Instituição",
+                    "Conta",
+                    "Tipo",
+                    "Categoria",
+                    "Valor",
+                    "Moeda",
+                    "Movimentação Interna",
+                    "Parcela",
+                    "Tags",
+                ]
+            )
+            for r in rows:
+                tx = _serialize_tx_row(r)
+                inst_str = (
+                    f"{tx['installment_number']}/{tx['total_installments']}"
+                    if tx["installment_number"] and tx["total_installments"]
+                    else ""
+                )
+                writer.writerow(
+                    [
+                        tx["date"],
+                        tx["description"] or "",
+                        tx["institution_name"],
+                        tx["account_name"],
+                        tx["tx_type"],
+                        tx["category"] or "",
+                        f"{tx['amount']:.2f}".replace(".", ","),
+                        tx["currency_code"],
+                        "Sim" if tx["is_internal_transfer"] else "Não",
+                        inst_str,
+                        ", ".join(tx["tags"]),
+                    ]
+                )
+
+            csv_bytes = ("\ufeff" + buf.getvalue()).encode("utf-8")
+            suffix = f"-{month.strip()}" if month and month.strip() else ""
+            return Response(
+                content=csv_bytes,
+                media_type="text/csv; charset=utf-8",
+                headers={
+                    "Content-Disposition": f'attachment; filename="zt-financas-extrato{suffix}.csv"'
+                },
+            )
         finally:
             conn.close()
 
@@ -1594,9 +1895,10 @@ def create_app(
             fx_rates = get_fx_rates(conn)
 
             month_list = [_add_months(selected_month, offset) for offset in range(-(months - 1), 1)]
+            cf_map = _batch_monthly_cashflow(conn, month_list, fx_rates)
             monthly_series = []
             for ym in month_list:
-                inc, exp = _month_cashflow(conn, ym, fx_rates)
+                inc, exp = cf_map.get(ym, (0.0, 0.0))
                 net = _round2(inc - exp)
                 monthly_series.append(
                     {
@@ -1608,21 +1910,24 @@ def create_app(
                     }
                 )
 
-            # Category distribution in selected month (expenses only).
-            cat_rows = conn.execute(
+            # Single indexed range query for category distribution + daily heatmap.
+            sel_start, sel_end = month_bounds(selected_month)
+            month_exp_rows = conn.execute(
                 """
-                SELECT COALESCE(NULLIF(TRIM(category), ''), 'Sem categoria') AS cat,
+                SELECT date, COALESCE(NULLIF(TRIM(category), ''), 'Sem categoria') AS cat,
                        amount, currency_code
                 FROM transactions
-                WHERE substr(date, 1, 7) = ?
-                  AND is_internal_transfer = 0
+                WHERE is_internal_transfer = 0
+                  AND date >= ? AND date <= ?
                   AND amount < 0
                 """,
-                (selected_month,),
+                (sel_start, sel_end),
             ).fetchall()
+
             cat_map: dict[str, dict[str, Any]] = {}
+            day_totals: dict[str, dict[str, Any]] = {}
             total_month_exp = 0.0
-            for r in cat_rows:
+            for r in month_exp_rows:
                 val = abs(_to_brl(float(r["amount"]), str(r["currency_code"]), fx_rates))
                 total_month_exp += val
                 cat_name = str(r["cat"])
@@ -1630,6 +1935,12 @@ def create_app(
                     cat_map[cat_name] = {"category": cat_name, "amount": 0.0, "count": 0}
                 cat_map[cat_name]["amount"] += val
                 cat_map[cat_name]["count"] += 1
+
+                d_str = str(r["date"])[:10]
+                if d_str not in day_totals:
+                    day_totals[d_str] = {"amount": 0.0, "count": 0}
+                day_totals[d_str]["amount"] += val
+                day_totals[d_str]["count"] += 1
 
             category_distribution = [
                 {
@@ -1649,25 +1960,6 @@ def create_app(
             _, days_in_month = calendar.monthrange(y, m)
             first_weekday = date(y, m, 1).weekday()  # 0=Mon..6=Sun
 
-            day_rows = conn.execute(
-                """
-                SELECT date, amount, currency_code
-                FROM transactions
-                WHERE substr(date, 1, 7) = ?
-                  AND is_internal_transfer = 0
-                  AND amount < 0
-                """,
-                (selected_month,),
-            ).fetchall()
-            day_totals: dict[str, dict[str, Any]] = {}
-            for r in day_rows:
-                d_str = str(r["date"])[:10]
-                val = abs(_to_brl(float(r["amount"]), str(r["currency_code"]), fx_rates))
-                if d_str not in day_totals:
-                    day_totals[d_str] = {"amount": 0.0, "count": 0}
-                day_totals[d_str]["amount"] += val
-                day_totals[d_str]["count"] += 1
-
             daily_heatmap = []
             for d in range(1, days_in_month + 1):
                 d_obj = date(y, m, d)
@@ -1685,18 +1977,18 @@ def create_app(
                 )
 
             # Top 10 merchants & recurring expense detection over the window.
-            start_ym = month_list[0]
-            end_ym = month_list[-1]
+            win_start, _ = month_bounds(month_list[0])
+            _, win_end = month_bounds(month_list[-1])
             window_rows = conn.execute(
                 """
                 SELECT date, description, amount, currency_code, category
                 FROM transactions
-                WHERE substr(date, 1, 7) BETWEEN ? AND ?
-                  AND is_internal_transfer = 0
+                WHERE is_internal_transfer = 0
+                  AND date >= ? AND date <= ?
                   AND amount < 0
                 ORDER BY date ASC
                 """,
-                (start_ym, end_ym),
+                (win_start, win_end),
             ).fetchall()
 
             merchants: dict[str, dict[str, Any]] = {}
@@ -1742,8 +2034,16 @@ def create_app(
                 )[:10]
             ]
 
+            ignored_rows = conn.execute(
+                "SELECT pattern_key, label, created_at FROM ignored_recurring ORDER BY created_at DESC"
+            ).fetchall()
+            ignored_keys = {str(r["pattern_key"]) for r in ignored_rows}
+            ignored_list = [dict(r) for r in ignored_rows]
+
             recurring_expenses = []
-            for v in merchants.values():
+            for key, v in merchants.items():
+                if key in ignored_keys:
+                    continue
                 distinct_months = len(v["months"])
                 if distinct_months < 2:
                     continue
@@ -1753,6 +2053,7 @@ def create_app(
                 if spread <= max(10.0, mean_amt * 0.25):
                     recurring_expenses.append(
                         {
+                            "pattern_key": key,
                             "merchant": v["merchant"],
                             "category": v["category"],
                             "months_count": distinct_months,
@@ -1773,7 +2074,46 @@ def create_app(
                 "daily_heatmap": daily_heatmap,
                 "top_merchants": top_merchants,
                 "recurring_expenses": recurring_expenses[:20],
+                "ignored_recurring": ignored_list,
+                "ignored_recurring_count": len(ignored_list),
             }
+        finally:
+            conn.close()
+
+    @api.post("/analytics/recurring/ignore", status_code=status.HTTP_201_CREATED)
+    def ignore_recurring(payload: IgnoreRecurringCreate) -> dict[str, Any]:
+        conn = open_db()
+        try:
+            key = payload.pattern_key.strip().lower()
+            label = payload.label.strip()
+            created_at = now_brt().isoformat()
+            conn.execute(
+                """
+                INSERT INTO ignored_recurring (pattern_key, label, created_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(pattern_key) DO UPDATE SET
+                    label = excluded.label
+                """,
+                (key, label, created_at),
+            )
+            conn.commit()
+            return {"pattern_key": key, "label": label, "created_at": created_at}
+        finally:
+            conn.close()
+
+    @api.delete("/analytics/recurring/ignore/{pattern_key:path}")
+    def restore_recurring(pattern_key: str) -> dict[str, Any]:
+        conn = open_db()
+        try:
+            key = pattern_key.strip().lower()
+            cur = conn.execute(
+                "DELETE FROM ignored_recurring WHERE pattern_key = ?",
+                (key,),
+            )
+            conn.commit()
+            if cur.rowcount == 0:
+                raise HTTPException(status_code=404, detail="Ignored recurring item not found.")
+            return {"restored": True, "pattern_key": key}
         finally:
             conn.close()
 
@@ -1785,76 +2125,7 @@ def create_app(
     def list_budgets(month: str | None = None) -> dict[str, Any]:
         conn = open_db()
         try:
-            selected_month = _validate_month_param(month, conn)
-            fx_rates = get_fx_rates(conn)
-            y = int(selected_month[:4])
-            m = int(selected_month[5:7])
-            _, days_in_month = calendar.monthrange(y, m)
-            today = datetime.now(timezone.utc).date()
-            if y == today.year and m == today.month:
-                elapsed_days = max(1, today.day)
-            elif (y, m) < (today.year, today.month):
-                elapsed_days = days_in_month
-            else:
-                elapsed_days = 1
-
-            spend_rows = conn.execute(
-                """
-                SELECT category, amount, currency_code
-                FROM transactions
-                WHERE substr(date, 1, 7) = ?
-                  AND is_internal_transfer = 0
-                  AND amount < 0
-                  AND category IS NOT NULL
-                """,
-                (selected_month,),
-            ).fetchall()
-            spent_by_cat: dict[str, float] = {}
-            for r in spend_rows:
-                cat = str(r["category"])
-                val = abs(_to_brl(float(r["amount"]), str(r["currency_code"]), fx_rates))
-                spent_by_cat[cat] = spent_by_cat.get(cat, 0.0) + val
-
-            rows = conn.execute(
-                "SELECT id, category, monthly_limit, currency_code, is_active FROM budgets ORDER BY category"
-            ).fetchall()
-            items = []
-            for r in rows:
-                limit = float(r["monthly_limit"])
-                limit_brl = _to_brl(limit, str(r["currency_code"]), fx_rates)
-                spent = spent_by_cat.get(str(r["category"]), 0.0)
-                pct_used = round((spent / limit_brl) * 100.0, 1) if limit_brl > 0 else 0.0
-                projected = (spent / elapsed_days) * days_in_month
-                projected_pct = round((projected / limit_brl) * 100.0, 1) if limit_brl > 0 else 0.0
-                if spent > limit_brl or pct_used >= 100:
-                    pace_status = "exceeded"
-                elif projected > limit_brl or pct_used >= 80:
-                    pace_status = "warning"
-                else:
-                    pace_status = "ok"
-
-                items.append(
-                    {
-                        "id": int(r["id"]),
-                        "category": r["category"],
-                        "monthly_limit": _round2(limit),
-                        "currency_code": r["currency_code"],
-                        "is_active": bool(r["is_active"]),
-                        "spent": _round2(spent),
-                        "remaining": _round2(limit_brl - spent),
-                        "pct_used": pct_used,
-                        "projected_spent": _round2(projected),
-                        "projected_pct": projected_pct,
-                        "pace_status": pace_status,
-                    }
-                )
-
-            return {
-                "month": selected_month,
-                "elapsed_days": elapsed_days,
-                "days_in_month": days_in_month,
-                "items": items,
-            }
+            return query_budgets(conn, month=month)
         finally:
             conn.close()
 
@@ -1968,56 +2239,7 @@ def create_app(
     def list_goals() -> dict[str, Any]:
         conn = open_db()
         try:
-            fx_rates = get_fx_rates(conn)
-            inv_rows = conn.execute(
-                "SELECT institution_name, name, subtype, balance, currency_code FROM investments WHERE balance > 0"
-            ).fetchall()
-            rows = conn.execute("SELECT * FROM goals ORDER BY status, target_date, id").fetchall()
-            today = datetime.now(timezone.utc).date()
-
-            items = []
-            for r in rows:
-                target = float(r["target_amount"])
-                manual_current = float(r["current_amount"])
-                flt = (r["linked_investment_filter"] or "").strip()
-                linked_amt = 0.0
-                if flt:
-                    flt_lower = flt.lower()
-                    for inv in inv_rows:
-                        hay = f"{inv['institution_name']} {inv['name']} {inv['subtype'] or ''}".lower()
-                        if flt_lower in hay:
-                            linked_amt += _to_brl(
-                                float(inv["balance"]), str(inv["currency_code"]), fx_rates
-                            )
-                effective_current = manual_current + linked_amt if flt else manual_current
-                progress_pct = (
-                    min(100.0, round((effective_current / target) * 100.0, 1))
-                    if target > 0
-                    else 0.0
-                )
-                days_to_target = None
-                if r["target_date"]:
-                    parsed_target = _parse_flexible_date(str(r["target_date"]))
-                    if parsed_target:
-                        days_to_target = (date.fromisoformat(parsed_target) - today).days
-
-                items.append(
-                    {
-                        "id": int(r["id"]),
-                        "name": r["name"],
-                        "target_amount": _round2(target),
-                        "current_amount": _round2(manual_current),
-                        "linked_investment_filter": r["linked_investment_filter"],
-                        "linked_amount": _round2(linked_amt),
-                        "effective_current_amount": _round2(effective_current),
-                        "remaining_amount": _round2(max(0.0, target - effective_current)),
-                        "progress_pct": progress_pct,
-                        "target_date": r["target_date"],
-                        "days_to_target": days_to_target,
-                        "status": r["status"],
-                    }
-                )
-            return {"items": items}
+            return query_goals(conn)
         finally:
             conn.close()
 
@@ -2195,24 +2417,64 @@ def create_app(
     def get_sync_logs(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
         conn = open_db()
         try:
-            rows = conn.execute(
-                """
-                SELECT id, started_at, finished_at, source, status,
-                       accounts_synced, investments_synced, transactions_new,
-                       transactions_updated, message
-                FROM sync_logs
-                ORDER BY id DESC
-                LIMIT ?
-                """,
-                (limit,),
-            ).fetchall()
+            return query_sync_logs(
+                conn,
+                limit=limit,
+                pluggy_key_expires_at=resolved_settings.pluggy_key_expires_at,
+                sync_in_progress=sync_lock.locked(),
+            )
+        finally:
+            conn.close()
+
+    # ------------------------------------------------------------------
+    # Telegram Alerts (Kura) — zero secrets exposed!
+    # ------------------------------------------------------------------
+
+    @api.get("/alerts/status")
+    def get_alerts_status() -> dict[str, Any]:
+        conn = open_db()
+        try:
+            configured = bool(
+                resolved_settings.telegram_bot_token and resolved_settings.telegram_chat_id
+            )
+            total_sent = int(
+                conn.execute("SELECT COUNT(*) FROM alert_history").fetchone()[0]
+            )
+            recent = get_recent_alerts(conn, limit=10)
+            last_alert = recent[0] if recent else None
             return {
-                "items": [dict(r) for r in rows],
-                "sync_in_progress": sync_lock.locked(),
-                "pluggy_key_expiry": _pluggy_expiry_info(resolved_settings.pluggy_key_expires_at),
+                "enabled": resolved_settings.alerts_enabled,
+                "configured": configured,
+                "has_public_url": bool(resolved_settings.app_public_url),
+                "high_spend_threshold_brl": _round2(resolved_settings.alert_high_spend_brl),
+                "total_sent": total_sent,
+                "last_alert": last_alert,
+                "recent_alerts": recent,
             }
         finally:
             conn.close()
+
+    def _send_test_alert_blocking() -> dict[str, Any]:
+        conn = open_db()
+        try:
+            return send_test_alert(conn, resolved_settings)
+        finally:
+            conn.close()
+
+    @api.post("/alerts/test")
+    async def trigger_test_alert() -> dict[str, Any]:
+        if not resolved_settings.telegram_bot_token or not resolved_settings.telegram_chat_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Telegram bot is not configured (missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID).",
+            )
+        try:
+            return await run_in_threadpool(_send_test_alert_blocking)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=str(exc),
+            ) from None
 
     app.include_router(api)
 

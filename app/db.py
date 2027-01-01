@@ -25,7 +25,7 @@ DEFAULT_CATEGORY_RULES: tuple[tuple[int, str, str], ...] = (
     (
         20,
         "Delivery",
-        r"\b(ifood|rappi|uber\s*eats|aiqfome|z[ée]\s*delivery|99food)\b",
+        r"\b(ifood(?:\.?com)?|rappi|uber\s*eats|aiqfome|z[ée]\s*delivery|99food)\b|ifd\*",
     ),
     (
         25,
@@ -135,6 +135,28 @@ def init_db(conn: sqlite3.Connection, seed_rules: bool = True) -> None:
         new_transf_pat = (
             r"\b(pix|ted|doc|transf(?:er[êe]ncia)?|pagamento\s*(?:de\s+|da\s+)?fatura)\b"
         )
+        new_delivery_pat = (
+            r"\b(ifood(?:\.?com)?|rappi|uber\s*eats|aiqfome|z[ée]\s*delivery|99food)\b|ifd\*"
+        )
+        old_delivery_pat = r"\b(ifood|rappi|uber\s*eats|aiqfome|z[ée]\s*delivery|99food)\b"
+        old_delivery_ifd_pat = r"\b(ifood|rappi|uber\s*eats|aiqfome|z[ée]\s*delivery|99food)\b|ifd\*"
+        # Migrate legacy default patterns BEFORE seeding defaults to avoid UNIQUE conflicts.
+        if not conn.execute(
+            "SELECT 1 FROM category_rules WHERE pattern = ?", (new_delivery_pat,)
+        ).fetchone():
+            conn.execute(
+                "UPDATE category_rules SET pattern = ? "
+                "WHERE id = (SELECT MIN(id) FROM category_rules "
+                "WHERE category = 'Delivery' AND pattern IN (?, ?))",
+                (new_delivery_pat, old_delivery_ifd_pat, old_delivery_pat),
+            )
+        # Drop duplicate legacy Delivery rows left behind if a user edited Delivery before v4.
+        conn.execute(
+            "DELETE FROM category_rules WHERE category = 'Delivery' "
+            "AND pattern IN (?, ?) "
+            "AND EXISTS (SELECT 1 FROM category_rules WHERE category = 'Delivery' AND pattern = ?)",
+            (old_delivery_pat, old_delivery_ifd_pat, new_delivery_pat),
+        )
         # Migrate legacy default patterns BEFORE seeding defaults to avoid UNIQUE conflicts.
         if not conn.execute(
             "SELECT 1 FROM category_rules WHERE pattern = ?", (new_transf_pat,)
@@ -179,13 +201,25 @@ def init_db(conn: sqlite3.Connection, seed_rules: bool = True) -> None:
             "AND pattern LIKE '%aplica[çc][ãa]o|resgate%' AND pattern NOT LIKE '%aporte%'"
         )
 
-        conn.executemany(
-            """
-            INSERT OR IGNORE INTO category_rules (pattern, category, priority, is_active)
-            VALUES (?, ?, ?, 1)
-            """,
-            [(pattern, category, priority) for priority, category, pattern in DEFAULT_CATEGORY_RULES],
-        )
+        # Only seed defaults for categories not yet configured, so user regex edits
+        # never produce duplicate rules on subsequent restarts/syncs.
+        existing_categories = {
+            str(r[0]).strip().lower()
+            for r in conn.execute("SELECT DISTINCT category FROM category_rules").fetchall()
+        }
+        missing_defaults = [
+            (pattern, category, priority)
+            for priority, category, pattern in DEFAULT_CATEGORY_RULES
+            if category.strip().lower() not in existing_categories
+        ]
+        if missing_defaults:
+            conn.executemany(
+                """
+                INSERT OR IGNORE INTO category_rules (pattern, category, priority, is_active)
+                VALUES (?, ?, ?, 1)
+                """,
+                missing_defaults,
+            )
     conn.commit()
 
 
@@ -485,3 +519,65 @@ def finish_sync_log(
         ),
     )
     conn.commit()
+
+
+def has_alert_been_sent(conn: sqlite3.Connection, alert_key: str) -> bool:
+    """Return True if an alert with the given unique key was already recorded."""
+    row = conn.execute(
+        "SELECT 1 FROM alert_history WHERE alert_key = ? LIMIT 1",
+        (alert_key,),
+    ).fetchone()
+    return row is not None
+
+
+def record_alert_sent(
+    conn: sqlite3.Connection,
+    alert_key: str,
+    alert_type: str,
+    payload_summary: str,
+    sent_at: str | None = None,
+) -> bool:
+    """Insert an alert_history record idempotently. Returns True if newly inserted."""
+    cur = conn.execute(
+        """
+        INSERT OR IGNORE INTO alert_history (alert_key, alert_type, sent_at, payload_summary)
+        VALUES (?, ?, ?, ?)
+        """,
+        (alert_key, alert_type, sent_at or utc_now_iso(), payload_summary),
+    )
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def get_recent_alerts(conn: sqlite3.Connection, limit: int = 20) -> list[dict[str, Any]]:
+    """Return most recent alert_history rows ordered newest first."""
+    rows = conn.execute(
+        """
+        SELECT id, alert_key, alert_type, sent_at, payload_summary
+        FROM alert_history
+        ORDER BY id DESC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_last_alert_by_prefix(
+    conn: sqlite3.Connection,
+    alert_type: str,
+    key_prefix: str,
+) -> dict[str, Any] | None:
+    """Return the most recent alert matching alert_type and alert_key prefix."""
+    row = conn.execute(
+        """
+        SELECT id, alert_key, alert_type, sent_at, payload_summary
+        FROM alert_history
+        WHERE alert_type = ?
+          AND alert_key LIKE ?
+        ORDER BY sent_at DESC, id DESC
+        LIMIT 1
+        """,
+        (alert_type, f"{key_prefix}%"),
+    ).fetchone()
+    return dict(row) if row is not None else None

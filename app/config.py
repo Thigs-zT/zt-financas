@@ -14,7 +14,7 @@ PLUGGY_ITEM_PREFIX = "PLUGGY_ITEM_"
 
 @dataclass(frozen=True)
 class Settings:
-    """Runtime settings for zT Finanças sync and storage."""
+    """Runtime settings for zT Finanças sync, storage, and Telegram alerts."""
 
     db_path: Path = Path("./data/financas.db")
     pluggy_client_id: str | None = field(default=None, repr=False)
@@ -25,6 +25,11 @@ class Settings:
     wise_api_token: str | None = field(default=None, repr=False)
     wise_base_url: str = "https://api.wise.com"
     http_timeout: float = 30.0
+    alerts_enabled: bool = False
+    telegram_bot_token: str | None = field(default=None, repr=False)
+    telegram_chat_id: str | None = field(default=None, repr=False)
+    app_public_url: str | None = None
+    alert_high_spend_brl: float = 250.0
 
 
 def _clean_env(value: str | None) -> str | None:
@@ -32,6 +37,28 @@ def _clean_env(value: str | None) -> str | None:
         return None
     stripped = value.strip()
     return stripped if stripped else None
+
+
+def _parse_bool(value: str | None, default: bool = False) -> bool:
+    if value is None:
+        return default
+    cleaned = value.strip().lower()
+    if cleaned in ("1", "true", "yes", "on"):
+        return True
+    if cleaned in ("0", "false", "no", "off"):
+        return False
+    return default
+
+
+def _parse_float(value: str | None, default: float) -> float:
+    cleaned = _clean_env(value)
+    if cleaned is None:
+        return default
+    try:
+        parsed = float(cleaned.replace(",", "."))
+        return parsed if parsed > 0 else default
+    except ValueError:
+        return default
 
 
 def load_settings(
@@ -62,9 +89,9 @@ def load_settings(
     wise_base_url = (
         _clean_env(env.get("WISE_BASE_URL")) or "https://api.wise.com"
     ).rstrip("/")
-
-    timeout_raw = _clean_env(env.get("HTTP_TIMEOUT"))
-    http_timeout = float(timeout_raw) if timeout_raw else 30.0
+    app_public_url = _clean_env(env.get("APP_PUBLIC_URL"))
+    if app_public_url:
+        app_public_url = app_public_url.rstrip("/")
 
     return Settings(
         db_path=Path(db_path_raw),
@@ -75,5 +102,10 @@ def load_settings(
         pluggy_key_expires_at=_clean_env(env.get("PLUGGY_KEY_EXPIRES_AT")),
         wise_api_token=_clean_env(env.get("WISE_API_TOKEN")),
         wise_base_url=wise_base_url,
-        http_timeout=http_timeout,
+        http_timeout=_parse_float(env.get("HTTP_TIMEOUT"), 30.0),
+        alerts_enabled=_parse_bool(env.get("ALERTS_ENABLED"), default=False),
+        telegram_bot_token=_clean_env(env.get("TELEGRAM_BOT_TOKEN")),
+        telegram_chat_id=_clean_env(env.get("TELEGRAM_CHAT_ID")),
+        app_public_url=app_public_url,
+        alert_high_spend_brl=_parse_float(env.get("ALERT_HIGH_SPEND_BRL"), 250.0),
     )

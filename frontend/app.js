@@ -170,6 +170,14 @@
     return s;
   }
 
+  function todayLocalIso() {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  }
+
   function fmtDateTime(iso) {
     if (!iso) return "Nunca";
     try {
@@ -1048,7 +1056,7 @@
   }
 
   function openManualTxModal() {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = todayLocalIso();
     const catOpts = state.categoriesCache.map((c) => `<option value="${esc(c)}"></option>`).join("");
     openModal(
       "Novo Lançamento Manual",
@@ -1289,6 +1297,24 @@
   });
   document.getElementById("openManualTxBtn").addEventListener("click", openManualTxModal);
   document.getElementById("openImportCsvBtn").addEventListener("click", openImportCsvModal);
+  document.getElementById("exportCsvBtn").addEventListener("click", () => {
+    const f = state.txFilters;
+    const qs = new URLSearchParams();
+    if (f.search) qs.set("search", f.search);
+    if (f.month) qs.set("month", f.month);
+    if (f.account_id) qs.set("account_id", f.account_id);
+    if (f.category && !f.uncategorizedOnly) qs.set("category", f.category);
+    if (f.tx_type) qs.set("tx_type", f.tx_type);
+    qs.set("include_transfers", f.hideTransfers ? "false" : "true");
+    qs.set("uncategorized_only", f.uncategorizedOnly ? "true" : "false");
+    const link = document.createElement("a");
+    link.href = `/api/transactions/export?${qs.toString()}`;
+    link.download = f.month ? `zt-financas-extrato-${f.month}.csv` : "zt-financas-extrato.csv";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    toast("Exportação CSV iniciada.");
+  });
 
   // ------------------------------------------------------------------
   // TAB 4: Cofrinhos & Contas
@@ -1580,9 +1606,40 @@
         .join("");
     }
 
+    const ignoredBtn = document.getElementById("toggleIgnoredRecBtn");
+    const ignoredBox = document.getElementById("ignoredRecurringBox");
+    const ignoredItems = data.ignored_recurring || [];
+    if (ignoredItems.length > 0) {
+      ignoredBtn.hidden = false;
+      ignoredBtn.textContent = `Ignorados (${ignoredItems.length})`;
+      ignoredBox.innerHTML = ignoredItems
+        .map(
+          (ig) => `
+          <div class="ignored-rec-item">
+            <span>${esc(ig.label)}</span>
+            <button type="button" class="btn btn-secondary btn-sm" data-restore-rec="${esc(ig.pattern_key)}">Restaurar</button>
+          </div>`
+        )
+        .join("");
+      ignoredBox.querySelectorAll("[data-restore-rec]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const key = btn.dataset.restoreRec;
+          await api(`/api/analytics/recurring/ignore/${encodeURIComponent(key)}`, {
+            method: "DELETE",
+          });
+          toast("Item restaurado em recorrentes.");
+          loadAnalytics();
+        });
+      });
+    } else {
+      ignoredBtn.hidden = true;
+      ignoredBox.hidden = true;
+      ignoredBox.innerHTML = "";
+    }
+
     const recBody = document.getElementById("recurringExpensesBody");
     if (!data.recurring_expenses.length) {
-      recBody.innerHTML = `<tr><td colspan="4" class="empty-state">Nenhuma despesa recorrente detectada ainda.</td></tr>`;
+      recBody.innerHTML = `<tr><td colspan="5" class="empty-state">Nenhuma despesa recorrente detectada ainda.</td></tr>`;
     } else {
       recBody.innerHTML = data.recurring_expenses
         .map(
@@ -1592,11 +1649,31 @@
             <td class="num">${r.months_count}</td>
             <td class="num">${moneySpan(r.avg_amount)}</td>
             <td class="num">${moneySpan(r.estimated_annual, "BRL", "text-amber")}</td>
+            <td class="actions-col"><button type="button" class="btn btn-secondary btn-sm" data-ignore-rec="${esc(r.pattern_key)}" data-ignore-label="${esc(r.merchant)}">Ignorar</button></td>
           </tr>`
         )
         .join("");
+
+      recBody.querySelectorAll("[data-ignore-rec]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          await api("/api/analytics/recurring/ignore", {
+            method: "POST",
+            body: JSON.stringify({
+              pattern_key: btn.dataset.ignoreRec,
+              label: btn.dataset.ignoreLabel,
+            }),
+          });
+          toast("Item ocultado de recorrentes.");
+          loadAnalytics();
+        });
+      });
     }
   }
+
+  document.getElementById("toggleIgnoredRecBtn").addEventListener("click", () => {
+    const box = document.getElementById("ignoredRecurringBox");
+    box.hidden = !box.hidden;
+  });
 
   document.getElementById("analyticsMonthsSegmented").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-months]");
@@ -1614,12 +1691,39 @@
 
   async function loadPlanning() {
     const mq = state.selectedMonth ? `?month=${encodeURIComponent(state.selectedMonth)}` : "";
-    const [budgets, goals, rules, logs] = await Promise.all([
+    const [budgets, goals, rules, logs, alertStatus] = await Promise.all([
       api(`/api/budgets${mq}`),
       api("/api/goals"),
       api("/api/rules"),
       api("/api/sync/logs?limit=15"),
+      api("/api/alerts/status"),
     ]);
+
+    // Kura Telegram Alerts card
+    const kuraPill = document.getElementById("kuraStatusPill");
+    const kuraSub = document.getElementById("kuraSubtitle");
+    const testBtn = document.getElementById("sendTestAlertBtn");
+    if (alertStatus.enabled && alertStatus.configured) {
+      kuraPill.textContent = "Ativo";
+      kuraPill.className = "pill pill-positive";
+      kuraSub.textContent = alertStatus.has_public_url
+        ? "Bot conectado · botão inline ativo"
+        : "Bot conectado · URL pública não configurada";
+    } else if (alertStatus.configured) {
+      kuraPill.textContent = "Pausado";
+      kuraPill.className = "pill pill-amber";
+      kuraSub.textContent = "Configurado, mas ALERTS_ENABLED=false";
+    } else {
+      kuraPill.textContent = "Não configurado";
+      kuraPill.className = "pill";
+      kuraSub.textContent = "Defina TELEGRAM_BOT_TOKEN e TELEGRAM_CHAT_ID no .env";
+    }
+    testBtn.disabled = !alertStatus.configured;
+    document.getElementById("kuraThreshold").textContent = fmtMoney(alertStatus.high_spend_threshold_brl);
+    document.getElementById("kuraTotalSent").textContent = String(alertStatus.total_sent || 0);
+    document.getElementById("kuraLastAlert").textContent = alertStatus.last_alert
+      ? `${fmtDateTime(alertStatus.last_alert.sent_at)} · ${alertStatus.last_alert.payload_summary || alertStatus.last_alert.alert_type}`
+      : "Nenhum ainda";
 
     const bList = document.getElementById("budgetsList");
     if (!budgets.items.length) {
@@ -1779,6 +1883,23 @@
       });
     }
   }
+
+  document.getElementById("sendTestAlertBtn").addEventListener("click", async () => {
+    const btn = document.getElementById("sendTestAlertBtn");
+    btn.disabled = true;
+    const origLabel = btn.textContent;
+    btn.textContent = "Enviando...";
+    try {
+      await api("/api/alerts/test", { method: "POST" });
+      toast("Alerta de teste enviado no Telegram (Kura).");
+      loadPlanning();
+    } catch (err) {
+      toast(`Falha ao enviar teste: ${err.message}`, "error");
+    } finally {
+      btn.textContent = origLabel;
+      btn.disabled = false;
+    }
+  });
 
   document.getElementById("reapplyRulesBtn").addEventListener("click", async () => {
     try {

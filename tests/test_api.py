@@ -429,13 +429,36 @@ def test_rules_crud_reapply_analytics_budgets_goals_and_sync_logs(api_client: Te
     rd = api_client.delete(f"/api/rules/{rule_id}")
     assert rd.status_code == 200
 
-    # Analytics & recurring detection (Netflix in Nov + Dec)
+    # Analytics & recurring detection (Netflix in Nov + Dec) + ignore/restore
     ra = api_client.get("/api/analytics?months=6&month=2026-12")
     assert ra.status_code == 200
     adata = ra.json()
     assert len(adata["monthly_series"]) == 6
-    assert any("NETFLIX" in r["merchant"].upper() for r in adata["recurring_expenses"])
+    netflix_item = next(r for r in adata["recurring_expenses"] if "NETFLIX" in r["merchant"].upper())
     assert len(adata["daily_heatmap"]) == 31
+
+    rig = api_client.post(
+        "/api/analytics/recurring/ignore",
+        json={"pattern_key": netflix_item["pattern_key"], "label": netflix_item["merchant"]},
+    )
+    assert rig.status_code == 201
+    ra2 = api_client.get("/api/analytics?months=6&month=2026-12").json()
+    assert ra2["ignored_recurring_count"] == 1
+    assert not any("NETFLIX" in r["merchant"].upper() for r in ra2["recurring_expenses"])
+    rres = api_client.delete(f"/api/analytics/recurring/ignore/{netflix_item['pattern_key']}")
+    assert rres.status_code == 200
+
+    # Extrato CSV export respects filters
+    rexp = api_client.get("/api/transactions/export?month=2026-12&include_transfers=false")
+    assert rexp.status_code == 200
+    assert "text/csv" in rexp.headers["content-type"]
+    assert "NETFLIX" in rexp.text
+
+    # Alerts status never leaks secrets
+    ralert = api_client.get("/api/alerts/status")
+    assert ralert.status_code == 200
+    assert "SUPER-SECRET" not in ralert.text
+    assert ralert.json()["configured"] is False
 
     # Budgets CRUD
     rb = api_client.post("/api/budgets", json={"category": "Assinaturas", "monthly_limit": 50.0})
