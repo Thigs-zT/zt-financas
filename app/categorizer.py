@@ -1,19 +1,40 @@
-"""Rule-based transaction categorization and internal transfer detection."""
+"""Rule-based transaction categorization and internal movement/transfer detection."""
 
 from __future__ import annotations
 
 import re
 import sqlite3
+import unicodedata
 from dataclasses import dataclass
 from datetime import date
+
+_INTERNAL_MOVEMENT_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # Credit card bill payments, auto-debit payments, and reversals.
+    re.compile(
+        r"\b(pagamento\s+(?:de\s+|da\s+)?fatura|pagto\s+debito\s+automatico|"
+        r"reversao\s+pgto\s+fatu\w*|pgto\s+fatura)\b",
+        re.IGNORECASE,
+    ),
+    # Internal CDB / Cofrinho / Porquinho allocations and redemptions.
+    re.compile(
+        r"\b((?:aplicacao|aporte|resgate).*(?:cdb|cofrinho)|porquinho)\b",
+        re.IGNORECASE,
+    ),
+)
 
 
 @dataclass(frozen=True)
 class CategorizerResult:
-    """Summary of post-sync categorization and transfer matching."""
+    """Summary of post-sync categorization and internal transfer matching."""
 
     categorized_count: int
     transfer_pairs_detected: int
+    internal_movements_marked: int = 0
+
+
+def _strip_accents(text: str) -> str:
+    normalized = unicodedata.normalize("NFKD", text)
+    return "".join(ch for ch in normalized if not unicodedata.combining(ch))
 
 
 def _parse_iso_date(raw: str) -> date | None:
@@ -87,6 +108,41 @@ def apply_category_rules(
     return len(updates)
 
 
+def detect_internal_movements(conn: sqlite3.Connection) -> int:
+    """Mark card bill payments/reversals and internal CDB/Cofrinho moves.
+
+    Respects manual overrides (transfer_manual = 1).
+    """
+    rows = conn.execute(
+        """
+        SELECT id, description, description_raw
+        FROM transactions
+        WHERE is_internal_transfer = 0
+          AND transfer_manual = 0
+        """
+    ).fetchall()
+
+    matched_ids: list[tuple[int,]] = []
+    for row in rows:
+        raw_text = f"{row['description'] or ''} {row['description_raw'] or ''}".strip()
+        if not raw_text:
+            continue
+        haystack = _strip_accents(raw_text)
+        if any(regex.search(haystack) for regex in _INTERNAL_MOVEMENT_PATTERNS):
+            matched_ids.append((int(row["id"]),))
+
+    if matched_ids:
+        conn.executemany(
+            """
+            UPDATE transactions
+            SET is_internal_transfer = 1
+            WHERE id = ? AND transfer_manual = 0
+            """,
+            matched_ids,
+        )
+    return len(matched_ids)
+
+
 def detect_internal_transfers(
     conn: sqlite3.Connection,
     max_days: int = 2,
@@ -105,6 +161,7 @@ def detect_internal_transfers(
         SELECT id, account_id, date, amount, currency_code
         FROM transactions
         WHERE is_internal_transfer = 0
+          AND transfer_manual = 0
           AND transfer_pair_id IS NULL
           AND amount != 0
         ORDER BY date ASC, id ASC
@@ -162,7 +219,7 @@ def detect_internal_transfers(
             """
             UPDATE transactions
             SET is_internal_transfer = 1, transfer_pair_id = ?
-            WHERE id = ?
+            WHERE id = ? AND transfer_manual = 0
             """,
             pair_updates,
         )
@@ -171,11 +228,13 @@ def detect_internal_transfers(
 
 
 def run_post_processing(conn: sqlite3.Connection) -> CategorizerResult:
-    """Run categorization rules and internal transfer detection, then commit."""
+    """Run categorization rules, transfer pairing, and internal movement detection."""
     categorized = apply_category_rules(conn)
     transfer_pairs = detect_internal_transfers(conn)
+    internal_movements = detect_internal_movements(conn)
     conn.commit()
     return CategorizerResult(
         categorized_count=categorized,
         transfer_pairs_detected=transfer_pairs,
+        internal_movements_marked=internal_movements,
     )

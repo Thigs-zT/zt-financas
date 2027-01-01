@@ -36,6 +36,13 @@ class SyncResult:
     warnings: list[str] = field(default_factory=list)
 
 
+_BRAND_CASING: dict[str, str] = {
+    "picpay": "PicPay",
+    "mercadopago": "Mercado Pago",
+    "mercado pago": "Mercado Pago",
+}
+
+
 def _resolve_institution_name(connector_name: str | None, label: str) -> str:
     """Resolve a human-readable institution name.
 
@@ -45,8 +52,9 @@ def _resolve_institution_name(connector_name: str | None, label: str) -> str:
     if connector_name:
         cleaned = str(connector_name).strip()
         if cleaned and cleaned.lower() != "meupluggy":
-            return cleaned
-    return label.replace("_", " ").strip().title()
+            return _BRAND_CASING.get(cleaned.lower(), cleaned)
+    formatted = label.replace("_", " ").strip()
+    return _BRAND_CASING.get(formatted.lower(), formatted.title())
 
 
 def _truncate_iso_date(value: Any) -> str | None:

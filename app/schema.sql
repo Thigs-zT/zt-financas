@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS transactions (
     category_manual INTEGER NOT NULL DEFAULT 0 CHECK (category_manual IN (0, 1)),
     tags_json TEXT NOT NULL DEFAULT '[]',
     is_internal_transfer INTEGER NOT NULL DEFAULT 0 CHECK (is_internal_transfer IN (0, 1)),
+    transfer_manual INTEGER NOT NULL DEFAULT 0 CHECK (transfer_manual IN (0, 1)),
     transfer_pair_id INTEGER REFERENCES transactions(id) ON DELETE SET NULL,
     installment_number INTEGER,
     total_installments INTEGER,

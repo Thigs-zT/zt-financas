@@ -21,6 +21,7 @@ class Settings:
     pluggy_client_secret: str | None = field(default=None, repr=False)
     pluggy_items: dict[str, str] = field(default_factory=dict)
     pluggy_base_url: str = "https://api.pluggy.ai"
+    pluggy_key_expires_at: str | None = None
     wise_api_token: str | None = field(default=None, repr=False)
     wise_base_url: str = "https://api.wise.com"
     http_timeout: float = 30.0
@@ -71,6 +72,7 @@ def load_settings(
         pluggy_client_secret=_clean_env(env.get("PLUGGY_CLIENT_SECRET")),
         pluggy_items=pluggy_items,
         pluggy_base_url=pluggy_base_url,
+        pluggy_key_expires_at=_clean_env(env.get("PLUGGY_KEY_EXPIRES_AT")),
         wise_api_token=_clean_env(env.get("WISE_API_TOKEN")),
         wise_base_url=wise_base_url,
         http_timeout=http_timeout,

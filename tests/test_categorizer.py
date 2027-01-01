@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-from app.categorizer import apply_category_rules, detect_internal_transfers
+from app.categorizer import (
+    apply_category_rules,
+    detect_internal_movements,
+    detect_internal_transfers,
+)
 from app.db import (
     get_connection,
     init_db,
@@ -76,6 +80,11 @@ def test_br_category_rules_and_priority(db_conn) -> None:
         ("t7", "PIX ENVIADO JOAO SILVA", -200.00, "Transferência"),
         ("t8", "APLICACAO COFRINHO CDB 100%", -500.00, "Investimento"),
         ("t9", "PADOCA DO BAIRRO XYZ", -12.00, None),
+        ("t10", "Pix enviado - Pichau Informatica", -3648.84, "Hardware & Tech"),
+        ("t11", "Pix enviado - Magalupay", -218.49, "Hardware & Tech"),
+        ("t12", "COMPRA MERCADO LIVRE", -149.90, "Hardware & Tech"),
+        ("t13", "Rendimento de Conta de Pagamento", 0.42, "Rendimentos"),
+        ("t14", "Aporte na carteira Cofrinho", -50.00, "Investimento"),
     ]
 
     ids = {}
@@ -89,7 +98,7 @@ def test_br_category_rules_and_priority(db_conn) -> None:
     categorized = apply_category_rules(db_conn)
     db_conn.commit()
 
-    assert categorized == 7  # t2..t8 matched; t1 manual skipped; t9 unmatched
+    assert categorized == 12  # t2..t8, t10..t14 matched; t1 manual skipped; t9 unmatched
 
     for ext_id, _, _, expected in samples:
         row = db_conn.execute(
@@ -158,3 +167,43 @@ def test_detect_internal_transfers_valid_and_invalid_cases(db_conn) -> None:
     ).fetchone()
     assert r_dup_c2["is_internal_transfer"] == 0
     assert r_dup_c2["transfer_pair_id"] is None
+
+
+def test_detect_internal_movements_cdb_bill_payments_and_manual_override(db_conn) -> None:
+    acc = _make_account(db_conn, "acc-m", "Inter")
+
+    ids = {
+        "cdb_in": _insert_tx(db_conn, "m1", acc, "2026-12-11", "Aplicação - Cdb Porq Obj Banco Inter S A", -110.0),
+        "cdb_out": _insert_tx(db_conn, "m2", acc, "2026-12-21", "Resgate - Cdb Credito Banco Inter S A", 27.76),
+        "cofrinho": _insert_tx(db_conn, "m3", acc, "2026-09-21", "Aporte na carteira Cofrinho", -50.0),
+        "porquinho": _insert_tx(db_conn, "m4", acc, "2026-12-22", "Deposito Porquinho", -25.0),
+        "bill_pay": _insert_tx(db_conn, "m5", acc, "2026-12-15", "PAGAMENTO DE FATURA", 90.38),
+        "bill_rev": _insert_tx(db_conn, "m6", acc, "2026-12-15", "REVERSAO PGTO FATU PICPAY CARD", -90.38),
+        "auto_deb": _insert_tx(db_conn, "m7", acc, "2026-12-07", "pagto debito automatico", 41.62),
+        "manual_override": _insert_tx(db_conn, "m8", acc, "2026-12-18", "Resgate - Cdb Manual Keep", 100.0),
+        "real_spend": _insert_tx(db_conn, "m9", acc, "2026-12-19", "Pix enviado - Pichau Informatica", -250.0),
+    }
+
+    # User explicitly marked m8 as NOT an internal movement.
+    db_conn.execute(
+        "UPDATE transactions SET is_internal_transfer = 0, transfer_manual = 1 WHERE id = ?",
+        (ids["manual_override"],),
+    )
+    db_conn.commit()
+
+    marked = detect_internal_movements(db_conn)
+    db_conn.commit()
+
+    assert marked == 7  # m1..m7 marked; m8 manual respected; m9 real spend untouched
+
+    for key in ("cdb_in", "cdb_out", "cofrinho", "porquinho", "bill_pay", "bill_rev", "auto_deb"):
+        flag = db_conn.execute(
+            "SELECT is_internal_transfer FROM transactions WHERE id = ?", (ids[key],)
+        ).fetchone()[0]
+        assert flag == 1, f"Expected internal movement for {key}"
+
+    for key in ("manual_override", "real_spend"):
+        flag = db_conn.execute(
+            "SELECT is_internal_transfer FROM transactions WHERE id = ?", (ids[key],)
+        ).fetchone()[0]
+        assert flag == 0, f"Expected non-internal for {key}"

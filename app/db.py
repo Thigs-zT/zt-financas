@@ -15,12 +15,22 @@ DEFAULT_CATEGORY_RULES: tuple[tuple[int, str, str], ...] = (
     (
         10,
         "Investimento",
-        r"\b(cofrinho|cdb|rdb|tesouro|lci|lca|aplica[çc][ãa]o|resgate|investimento|renda\s*fixa|porquinho|caixinha)\b",
+        r"\b(cofrinho|cdb|rdb|tesouro|lci|lca|aplica[çc][ãa]o|aporte|resgate|investimento|renda\s*fixa|porquinho|caixinha)\b",
+    ),
+    (
+        15,
+        "Rendimentos",
+        r"\b(rendimento\s+de\s+conta|rendimentos?|juros\s+sobre\s+capital|dividendos?)\b",
     ),
     (
         20,
         "Delivery",
         r"\b(ifood|rappi|uber\s*eats|aiqfome|z[ée]\s*delivery|99food)\b",
+    ),
+    (
+        25,
+        "Hardware & Tech",
+        r"\b(pichau|terabyte|kabum|aliexpress|mercado\s*livre|mercadolivre|amazon|magalu|magalupay|gkinfostore)\b",
     ),
     (
         30,
@@ -30,7 +40,7 @@ DEFAULT_CATEGORY_RULES: tuple[tuple[int, str, str], ...] = (
     (
         40,
         "Mercado",
-        r"\b(supermercado|mercado|atacad[ãa]o|assa[íi]|carrefour|p[ãa]o\s*de\s*a[çc][úu]car|hortifruti|sacol[ãa]o|padaria|a[çc]ougue|zaffari|angeloni|bistek|condor|sam'?s\s*club|makro|oxxo|swift)\b",
+        r"\b(supermercado|mercado(?!\s*(?:livre|pago))|atacad[ãa]o|assa[íi]|carrefour|p[ãa]o\s*de\s*a[çc][úu]car|hortifruti|sacol[ãa]o|padaria|a[çc]ougue|zaffari|angeloni|bistek|condor|sam'?s\s*club|makro|oxxo|swift)\b",
     ),
     (
         50,
@@ -48,9 +58,9 @@ DEFAULT_CATEGORY_RULES: tuple[tuple[int, str, str], ...] = (
         r"\b(steam|steampowered|playstation|psn|xbox|nintendo|epic\s*games|riot\s*games|blizzard|battle\.net|nuuvem|gog\.com|ubisoft|ea\s*play|roblox|twitch)\b",
     ),
     (
-        80,
+        90,
         "Transferência",
-        r"\b(pix|ted|doc|transf(?:er[êe]ncia)?|pagamento\s*fatura)\b",
+        r"\b(pix|ted|doc|transf(?:er[êe]ncia)?|pagamento\s*(?:de\s+|da\s+)?fatura)\b",
     ),
 )
 
@@ -92,7 +102,83 @@ def init_db(conn: sqlite3.Connection, seed_rules: bool = True) -> None:
     conn.execute("PRAGMA foreign_keys=ON;")
     conn.execute("PRAGMA journal_mode=WAL;")
 
+    # Idempotent column migrations for existing databases.
+    tx_cols = {
+        str(row[1]) for row in conn.execute("PRAGMA table_info(transactions)").fetchall()
+    }
+    if "transfer_manual" not in tx_cols:
+        conn.execute(
+            "ALTER TABLE transactions ADD COLUMN transfer_manual INTEGER NOT NULL DEFAULT 0 "
+            "CHECK (transfer_manual IN (0, 1))"
+        )
+
+    # Normalize legacy brand casing idempotently.
+    conn.execute(
+        "UPDATE accounts SET institution_name = 'PicPay' "
+        "WHERE LOWER(institution_name) = 'picpay' AND institution_name != 'PicPay'"
+    )
+    conn.execute(
+        "UPDATE investments SET institution_name = 'PicPay' "
+        "WHERE LOWER(institution_name) = 'picpay' AND institution_name != 'PicPay'"
+    )
+
     if seed_rules:
+        new_mercado_pat = (
+            r"\b(supermercado|mercado(?!\s*(?:livre|pago))|atacad[ãa]o|assa[íi]|carrefour|"
+            r"p[ãa]o\s*de\s*a[çc][úu]car|hortifruti|sacol[ãa]o|padaria|a[çc]ougue|"
+            r"zaffari|angeloni|bistek|condor|sam'?s\s*club|makro|oxxo|swift)\b"
+        )
+        new_inv_pat = (
+            r"\b(cofrinho|cdb|rdb|tesouro|lci|lca|aplica[çc][ãa]o|aporte|resgate|"
+            r"investimento|renda\s*fixa|porquinho|caixinha)\b"
+        )
+        new_transf_pat = (
+            r"\b(pix|ted|doc|transf(?:er[êe]ncia)?|pagamento\s*(?:de\s+|da\s+)?fatura)\b"
+        )
+        # Migrate legacy default patterns BEFORE seeding defaults to avoid UNIQUE conflicts.
+        if not conn.execute(
+            "SELECT 1 FROM category_rules WHERE pattern = ?", (new_transf_pat,)
+        ).fetchone():
+            conn.execute(
+                "UPDATE category_rules SET priority = 90, pattern = ? "
+                "WHERE category = 'Transferência' AND pattern LIKE '%pagamento\\s*fatura%'",
+                (new_transf_pat,),
+            )
+        conn.execute(
+            "UPDATE category_rules SET priority = 90 "
+            "WHERE category = 'Transferência' AND priority = 80"
+        )
+        if not conn.execute(
+            "SELECT 1 FROM category_rules WHERE pattern = ?", (new_mercado_pat,)
+        ).fetchone():
+            conn.execute(
+                "UPDATE category_rules SET pattern = ? "
+                "WHERE category = 'Mercado' AND pattern LIKE '%|mercado|%'",
+                (new_mercado_pat,),
+            )
+        if not conn.execute(
+            "SELECT 1 FROM category_rules WHERE pattern = ?", (new_inv_pat,)
+        ).fetchone():
+            conn.execute(
+                "UPDATE category_rules SET pattern = ? "
+                "WHERE category = 'Investimento' AND pattern LIKE '%aplica[çc][ãa]o|resgate%'",
+                (new_inv_pat,),
+            )
+        # Remove any stale duplicate rows created by earlier partial migration attempts.
+        conn.execute(
+            "DELETE FROM category_rules WHERE category = 'Transferência' "
+            "AND pattern != ? AND pattern LIKE '%pagamento\\s*fatura%'",
+            (new_transf_pat,),
+        )
+        # Remove any stale duplicate rows created by earlier partial migration attempts.
+        conn.execute(
+            "DELETE FROM category_rules WHERE category = 'Mercado' AND pattern LIKE '%|mercado|%'"
+        )
+        conn.execute(
+            "DELETE FROM category_rules WHERE category = 'Investimento' "
+            "AND pattern LIKE '%aplica[çc][ãa]o|resgate%' AND pattern NOT LIKE '%aporte%'"
+        )
+
         conn.executemany(
             """
             INSERT OR IGNORE INTO category_rules (pattern, category, priority, is_active)

@@ -1,0 +1,595 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#090b10">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>zT Finanças</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg">
+  <link rel="apple-touch-icon" href="/icons/icon-192.png">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="ambient-bg" aria-hidden="true"></div>
+  <div class="app-shell" id="appShell">
+    <!-- Desktop Collapsible Sidebar -->
+    <aside class="sidebar" id="sidebar" aria-label="Navegação principal">
+      <div class="sidebar-header">
+        <div class="brand">
+          <img src="/icons/icon.svg" alt="zT Finanças" class="brand-logo" width="28" height="28">
+          <div class="brand-text">
+            <span class="brand-name">zT Finanças</span>
+            <span class="brand-sub">Hub Pessoal</span>
+          </div>
+        </div>
+        <button class="icon-btn sidebar-toggle" id="sidebarToggleBtn" title="Recolher menu" aria-label="Recolher menu">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+        </button>
+      </div>
+
+      <nav class="sidebar-nav" id="sidebarNav">
+        <button class="nav-item active" data-tab="overview">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span class="nav-label">Visão Geral</span>
+        </button>
+        <button class="nav-item" data-tab="cards">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2.5"/><path d="M2 10h20"/><path d="M6 15h4"/></svg>
+          <span class="nav-label">Cartões &amp; Faturas</span>
+        </button>
+        <button class="nav-item" data-tab="transactions">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg>
+          <span class="nav-label">Extrato</span>
+          <span class="nav-badge" id="navUncatBadge" hidden>0</span>
+        </button>
+        <button class="nav-item" data-tab="accounts">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M19 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/><path d="M15 11h6v4h-6a2 2 0 0 1 0-4Z"/></svg>
+          <span class="nav-label">Cofrinhos &amp; Contas</span>
+        </button>
+        <button class="nav-item" data-tab="analytics">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l4-4 4 3 5-7"/></svg>
+          <span class="nav-label">Analytics</span>
+        </button>
+        <button class="nav-item" data-tab="planning">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          <span class="nav-label">Planejamento &amp; Regras</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="sidebar-fx" id="sidebarFx">
+          <span class="fx-label">Câmbio Wise</span>
+          <div class="fx-values" id="sidebarFxValues">—</div>
+        </div>
+        <div class="sidebar-shortcuts" id="sidebarShortcuts">
+          <kbd>/</kbd> Busca · <kbd>P</kbd> Privacidade · <kbd>1–6</kbd> Abas
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Column -->
+    <div class="main-wrap">
+      <header class="topbar">
+        <div class="topbar-left">
+          <img src="/icons/icon.svg" alt="" class="mobile-brand-logo" width="24" height="24">
+          <h1 class="page-title" id="pageTitle">Visão Geral</h1>
+        </div>
+
+        <div class="topbar-right">
+          <label class="month-picker" aria-label="Selecionar mês">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
+            <select id="globalMonthSelect"></select>
+          </label>
+
+          <div class="sync-status-pill" id="syncStatusPill" title="Última sincronização">
+            <span class="status-dot" id="syncStatusDot"></span>
+            <span class="sync-status-text" id="syncStatusText">—</span>
+          </div>
+
+          <button class="icon-btn privacy-btn" id="privacyToggleBtn" title="Modo privacidade (P)" aria-label="Alternar modo privacidade" aria-pressed="false">
+            <svg class="icon-eye" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+            <svg class="icon-eye-off" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10.7 5.1A10.6 10.6 0 0 1 12 5c6.5 0 10 7 10 7a17.4 17.4 0 0 1-2.2 3.2"/><path d="M6.6 6.6A17.8 17.8 0 0 0 2 12s3.5 7 10 7a9.9 9.9 0 0 0 5.4-1.6"/><path d="M14.1 14.1a3 3 0 0 1-4.2-4.2"/><path d="M3 3l18 18"/></svg>
+          </button>
+
+          <button class="btn btn-primary btn-sync" id="syncNowBtn">
+            <svg class="sync-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+            <span class="btn-sync-label">Sincronizar Agora</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="content" id="mainContent">
+        <!-- Expiry Alert Banner (rendered when warning/expired) -->
+        <div class="alert-banner" id="expiryAlert" hidden></div>
+
+        <!-- TAB 1: VISÃO GERAL -->
+        <section class="tab-panel active" id="tab-overview" data-tab-panel="overview">
+          <div class="kpi-grid">
+            <article class="card kpi-card kpi-hero">
+              <div class="kpi-label">Patrimônio Líquido</div>
+              <div class="kpi-value tabular money" id="kpiNetWorth">R$ 0,00</div>
+              <div class="kpi-sub tabular money" id="kpiGrossAssets">Ativos brutos: R$ 0,00</div>
+            </article>
+            <article class="card kpi-card">
+              <div class="kpi-label">Saldo Livre</div>
+              <div class="kpi-value tabular text-positive money" id="kpiLiquid">R$ 0,00</div>
+              <div class="kpi-sub money" id="kpiWiseSub">Inclui Wise: R$ 0,00</div>
+            </article>
+            <article class="card kpi-card">
+              <div class="kpi-label">Cofrinhos &amp; CDBs</div>
+              <div class="kpi-value tabular text-cyan money" id="kpiInvestments">R$ 0,00</div>
+              <div class="kpi-sub">Ativos com saldo &gt; 0</div>
+            </article>
+            <article class="card kpi-card">
+              <div class="kpi-label">Faturas Abertas</div>
+              <div class="kpi-value tabular text-negative money" id="kpiInvoices">R$ 0,00</div>
+              <div class="kpi-sub">Cartões de crédito</div>
+            </article>
+            <article class="card kpi-card">
+              <div class="kpi-label">Fluxo do Mês</div>
+              <div class="kpi-value tabular money" id="kpiMonthNet">R$ 0,00</div>
+              <div class="kpi-sub tabular" id="kpiCashflowMeta">Entradas / Saídas</div>
+            </article>
+          </div>
+
+          <div class="grid-2">
+            <article class="card chart-card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Fluxo de Caixa (6 meses)</h2>
+                  <p class="card-subtitle">Entradas vs. saídas excluindo transferências internas</p>
+                </div>
+                <span class="pill" id="savingsRatePill">Poupança 0%</span>
+              </div>
+              <div class="chart-box" id="chartOverviewCashflow"></div>
+            </article>
+
+            <article class="card chart-card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Gastos por Categoria</h2>
+                  <p class="card-subtitle" id="overviewCatSubtitle">Mês selecionado</p>
+                </div>
+                <button class="btn-link" id="overviewGoUncatBtn" hidden>Ver sem categoria</button>
+              </div>
+              <div class="chart-box" id="chartOverviewCategories"></div>
+            </article>
+          </div>
+
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Resumo por Instituição</h2>
+                <p class="card-subtitle">Consolidação de contas, cofrinhos ativos e faturas em BRL</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Instituição</th>
+                    <th class="num">Saldo Livre</th>
+                    <th class="num">Cofrinhos</th>
+                    <th class="num">Faturas</th>
+                    <th class="num">Líquido</th>
+                  </tr>
+                </thead>
+                <tbody id="overviewInstitutionsBody"></tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+
+        <!-- TAB 2: CARTÕES & FATURAS -->
+        <section class="tab-panel" id="tab-cards" data-tab-panel="cards">
+          <div class="card-grid" id="creditCardsGrid"></div>
+
+          <div class="grid-2">
+            <article class="card chart-card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Projeção de Parcelas Futuras</h2>
+                  <p class="card-subtitle">Parcelamentos ativos projetados a partir da última parcela lançada</p>
+                </div>
+                <select class="inline-select" id="projectionMonthsSelect" aria-label="Meses de projeção">
+                  <option value="6">6 meses</option>
+                  <option value="12" selected>12 meses</option>
+                </select>
+              </div>
+              <div class="chart-box" id="chartCardProjection"></div>
+            </article>
+
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Parcelamentos em Aberto</h2>
+                  <p class="card-subtitle" id="activeInstTotalSubtitle">Total restante: R$ 0,00</p>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Compra</th>
+                      <th>Cartão</th>
+                      <th class="num">Progresso</th>
+                      <th class="num">Parcela</th>
+                      <th class="num">Restante</th>
+                    </tr>
+                  </thead>
+                  <tbody id="activeInstallmentsBody"></tbody>
+                </table>
+              </div>
+            </article>
+          </div>
+
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Lançamentos da Fatura</h2>
+                <p class="card-subtitle" id="cardTxSubtitle">Selecione um cartão acima para filtrar</p>
+              </div>
+              <select class="inline-select" id="cardTxFilterSelect" aria-label="Filtrar por cartão"></select>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Data</th>
+                    <th>Descrição</th>
+                    <th>Categoria</th>
+                    <th class="num">Parcela</th>
+                    <th class="num">Valor</th>
+                  </tr>
+                </thead>
+                <tbody id="cardTransactionsBody"></tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+
+        <!-- TAB 3: EXTRATO -->
+        <section class="tab-panel" id="tab-transactions" data-tab-panel="transactions">
+          <div class="toolbar card">
+            <div class="toolbar-row">
+              <div class="search-wrap">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+                <input type="search" id="txSearchInput" placeholder="Buscar descrição, categoria ou banco..." autocomplete="off">
+              </div>
+              <div class="toolbar-actions">
+                <button class="btn btn-secondary" id="openImportCsvBtn">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg>
+                  <span>Importar CSV</span>
+                </button>
+                <button class="btn btn-primary" id="openManualTxBtn">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+                  <span>Lançamento Manual</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="toolbar-row filters-row">
+              <select class="inline-select" id="txMonthFilter" aria-label="Mês do extrato">
+                <option value="">Todos os meses</option>
+              </select>
+              <select class="inline-select" id="txAccountFilter" aria-label="Conta">
+                <option value="">Todas as contas</option>
+              </select>
+              <select class="inline-select" id="txCategoryFilter" aria-label="Categoria">
+                <option value="">Todas as categorias</option>
+              </select>
+              <select class="inline-select" id="txTypeFilter" aria-label="Tipo">
+                <option value="">Entradas e Saídas</option>
+                <option value="CREDIT">Apenas Entradas</option>
+                <option value="DEBIT">Apenas Saídas</option>
+              </select>
+
+              <button class="chip" id="chipUncategorized" type="button">
+                Sem categoria (<span id="chipUncatCount">0</span>)
+              </button>
+
+              <label class="toggle-label">
+                <input type="checkbox" id="toggleHideTransfers" checked>
+                <span>Ocultar transferências internas</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="summary-strip">
+            <div><span class="strip-label">Registros</span><strong class="tabular" id="txSumCount">0</strong></div>
+            <div><span class="strip-label">Entradas</span><strong class="tabular text-positive money" id="txSumIncome">R$ 0,00</strong></div>
+            <div><span class="strip-label">Saídas</span><strong class="tabular text-negative money" id="txSumExpenses">R$ 0,00</strong></div>
+            <div><span class="strip-label">Saldo Filtrado</span><strong class="tabular money" id="txSumNet">R$ 0,00</strong></div>
+          </div>
+
+          <article class="card">
+            <div class="table-wrap">
+              <table class="data-table interactive-rows">
+                <thead>
+                  <tr>
+                    <th>Data</th>
+                    <th>Descrição</th>
+                    <th>Conta</th>
+                    <th>Categoria</th>
+                    <th class="num">Valor</th>
+                    <th class="actions-col rule-actions-col">Ações</th>
+                  </tr>
+                </thead>
+                <tbody id="transactionsBody"></tbody>
+              </table>
+            </div>
+            <div class="pagination-bar">
+              <span class="muted tabular" id="txPageInfo">Página 1 de 1</span>
+              <div class="pagination-btns">
+                <button class="btn btn-secondary btn-sm" id="txPrevBtn">Anterior</button>
+                <button class="btn btn-secondary btn-sm" id="txNextBtn">Próxima</button>
+              </div>
+            </div>
+          </article>
+        </section>
+
+        <!-- TAB 4: COFRINHOS & CONTAS -->
+        <section class="tab-panel" id="tab-accounts" data-tab-panel="accounts">
+          <div class="grid-2">
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Contas Bancárias &amp; Manuais</h2>
+                  <p class="card-subtitle">Saldo livre disponível em BRL</p>
+                </div>
+                <span class="pill pill-positive tabular money" id="accountsLiquidTotal">R$ 0,00</span>
+              </div>
+              <div class="item-list" id="liquidAccountsList"></div>
+            </article>
+
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Wise Multi-moeda</h2>
+                  <p class="card-subtitle">Saldo na moeda original + conversão em BRL</p>
+                </div>
+                <span class="pill pill-cyan tabular money" id="accountsWiseTotal">R$ 0,00</span>
+              </div>
+              <div class="item-list" id="wiseAccountsList"></div>
+            </article>
+          </div>
+
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Cofrinhos &amp; Investimentos (CDBs)</h2>
+                <p class="card-subtitle" id="investmentsSubtitle">Agrupados por instituição</p>
+              </div>
+              <div class="inv-controls">
+                <label class="toggle-label">
+                  <input type="checkbox" id="toggleShowZeroInv">
+                  <span id="toggleZeroInvLabel">Mostrar resgatados (R$ 0,00)</span>
+                </label>
+                <span class="pill pill-cyan tabular money" id="investmentsTotalPill">R$ 0,00</span>
+              </div>
+            </div>
+            <div id="investmentsGroupsContainer" class="inv-groups"></div>
+          </article>
+        </section>
+
+        <!-- TAB 5: ANALYTICS -->
+        <section class="tab-panel" id="tab-analytics" data-tab-panel="analytics">
+          <div class="analytics-header">
+            <p class="muted">Análise sem transferências internas. Valores convertidos para BRL.</p>
+            <div class="segmented" id="analyticsMonthsSegmented">
+              <button class="seg-btn" data-months="3">3M</button>
+              <button class="seg-btn active" data-months="6">6M</button>
+              <button class="seg-btn" data-months="12">12M</button>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <article class="card chart-card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Evolução Mensal</h2>
+                  <p class="card-subtitle">Receitas, despesas e saldo líquido</p>
+                </div>
+              </div>
+              <div class="chart-box" id="chartAnalyticsEvolution"></div>
+            </article>
+
+            <article class="card chart-card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Distribuição por Categoria</h2>
+                  <p class="card-subtitle" id="analyticsCatSubtitle">Mês selecionado</p>
+                </div>
+              </div>
+              <div class="chart-box" id="chartAnalyticsCategories"></div>
+            </article>
+          </div>
+
+          <article class="card chart-card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Mapa de Calor Diário de Gastos</h2>
+                <p class="card-subtitle" id="analyticsHeatSubtitle">Gastos por dia do mês</p>
+              </div>
+            </div>
+            <div class="chart-box chart-box-heatmap" id="chartAnalyticsHeatmap"></div>
+          </article>
+
+          <div class="grid-2">
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Top 10 Estabelecimentos</h2>
+                  <p class="card-subtitle">Maiores gastos acumulados no período</p>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Estabelecimento</th>
+                      <th>Categoria</th>
+                      <th class="num">Qtd</th>
+                      <th class="num">Total</th>
+                    </tr>
+                  </thead>
+                  <tbody id="topMerchantsBody"></tbody>
+                </table>
+              </div>
+            </article>
+
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Assinaturas &amp; Recorrentes</h2>
+                  <p class="card-subtitle">Despesas similares detectadas em 2+ meses</p>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Descrição</th>
+                      <th class="num">Meses</th>
+                      <th class="num">Média/mês</th>
+                      <th class="num">Est. Anual</th>
+                    </tr>
+                  </thead>
+                  <tbody id="recurringExpensesBody"></tbody>
+                </table>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- TAB 6: PLANEJAMENTO & REGRAS -->
+        <section class="tab-panel" id="tab-planning" data-tab-panel="planning">
+          <div class="grid-2">
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Orçamentos Mensais</h2>
+                  <p class="card-subtitle">Acompanhamento de limite e projeção de ritmo</p>
+                </div>
+                <button class="btn btn-primary btn-sm" id="openNewBudgetBtn">Novo Orçamento</button>
+              </div>
+              <div class="item-list" id="budgetsList"></div>
+            </article>
+
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Metas Financeiras</h2>
+                  <p class="card-subtitle">Objetivos com vínculo opcional a cofrinhos</p>
+                </div>
+                <button class="btn btn-primary btn-sm" id="openNewGoalBtn">Nova Meta</button>
+              </div>
+              <div class="item-list" id="goalsList"></div>
+            </article>
+          </div>
+
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Regras de Categorização (Regex)</h2>
+                <p class="card-subtitle">Executadas por prioridade crescente. Categorias manuais nunca são sobrescritas.</p>
+              </div>
+              <div class="header-btns">
+                <button class="btn btn-secondary btn-sm" id="reapplyRulesBtn">Reaplicar Regras</button>
+                <button class="btn btn-primary btn-sm" id="openNewRuleBtn">Nova Regra</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th class="num">Prio</th>
+                    <th>Categoria</th>
+                    <th>Padrão Regex</th>
+                    <th>Status</th>
+                    <th class="actions-col rule-actions-col">Ações</th>
+                  </tr>
+                </thead>
+                <tbody id="rulesBody"></tbody>
+              </table>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Histórico de Sincronizações</h2>
+                <p class="card-subtitle" id="pluggyExpirySummary">Status das últimas execuções</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Data/Hora</th>
+                    <th>Fonte</th>
+                    <th>Status</th>
+                    <th class="num">Contas</th>
+                    <th class="num">Inv.</th>
+                    <th class="num">Novas</th>
+                    <th>Mensagem</th>
+                  </tr>
+                </thead>
+                <tbody id="syncLogsBody"></tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+      </main>
+    </div>
+
+    <!-- Mobile Bottom Navigation Bar -->
+    <nav class="bottom-nav" id="bottomNav" aria-label="Navegação mobile">
+      <button class="bottom-nav-item active" data-tab="overview">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        <span>Início</span>
+      </button>
+      <button class="bottom-nav-item" data-tab="cards">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="5" width="20" height="14" rx="2.5"/><path d="M2 10h20"/></svg>
+        <span>Cartões</span>
+      </button>
+      <button class="bottom-nav-item" data-tab="transactions">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
+        <span>Extrato</span>
+      </button>
+      <button class="bottom-nav-item" data-tab="accounts">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M19 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/><path d="M15 11h6v4h-6a2 2 0 0 1 0-4Z"/></svg>
+        <span>Contas</span>
+      </button>
+      <button class="bottom-nav-item" data-tab="analytics">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 3v18h18"/><path d="M7 15l4-4 4 3 5-7"/></svg>
+        <span>Análises</span>
+      </button>
+      <button class="bottom-nav-item" data-tab="planning">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        <span>Regras</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- MODAL BACKDROP -->
+  <div class="modal-backdrop" id="modalBackdrop" hidden>
+    <div class="modal" role="dialog" aria-modal="true" id="modalDialog">
+      <div class="modal-header">
+        <h3 class="modal-title" id="modalTitle">Modal</h3>
+        <button class="icon-btn" id="modalCloseBtn" aria-label="Fechar">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+    </div>
+  </div>
+
+  <div class="toast-container" id="toastContainer" aria-live="polite"></div>
+
+  <script src="/vendor/echarts.min.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
