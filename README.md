@@ -76,7 +76,7 @@ flowchart LR
 Não é necessário criar `.env` nem configurar chaves de API para testar o painel completo:
 
 ```bash
-git clone https://github.com/<seu-usuario>/zt-financas.git
+git clone https://github.com/Thigs-zT/zt-financas.git
 cd zt-financas
 
 python -m venv .venv
