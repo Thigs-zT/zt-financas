@@ -1,0 +1,1 @@
+"""zT Finanças core package."""
